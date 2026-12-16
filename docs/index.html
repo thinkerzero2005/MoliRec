@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>茉莉录屏 MoliRec · 轻量、干净的开源 Windows 录屏小工具</title>
+<meta name="description" content="茉莉录屏（MoliRec）是一款轻量、干净、免费开源的 Windows 录屏工具：全屏/窗口/区域录制，系统声与麦克风双音轨，压缩码率，摄像头画中画，绿色免安装。">
+<style>
+  :root {
+    --bg: #f4f3ef; --card: #ffffff; --text: #1c2321; --sub: #5f6764; --line: #ddd9d0;
+    --accent: #0e6b5c; --accent-2: #2fa58f; --soft: #ecf3f0; --dark: #141a19; --dark-2: #1d3a35;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); line-height: 1.75; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+  nav.top { position: sticky; top: 0; z-index: 10; background: rgba(244,243,239,.92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+  nav.top .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; gap: 16px; }
+  .logo { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 17px; color: var(--text); letter-spacing: .5px; }
+  .logo i { width: 28px; height: 28px; border-radius: 8px; background: var(--accent); position: relative; display: inline-block; }
+  .logo i:before { content: ""; position: absolute; inset: 6px; border-radius: 50%; border: 2px solid #fff; }
+  .logo i:after { content: ""; position: absolute; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; background: #fff; }
+  .logo small { font-weight: 600; color: var(--sub); font-size: 12px; margin-left: 2px; }
+  .links { display: flex; align-items: center; gap: 18px; font-size: 14px; color: var(--sub); }
+  .links a { color: var(--sub); }
+  .links a:hover { color: var(--accent); text-decoration: none; }
+  .links .gh { border: 1px solid var(--line); padding: 5px 12px; border-radius: 8px; color: var(--text); background: #fff; font-weight: 600; }
+  header { background: linear-gradient(160deg, #141a19 0%, #1d3a35 100%); color: #fff; padding: 70px 0 60px; }
+  header .grid { display: grid; grid-template-columns: 1.05fr .95fr; gap: 40px; align-items: center; }
+  .kicker { display: inline-block; font-size: 12px; letter-spacing: 2px; color: #9fd6cb; border: 1px solid #35655c; padding: 4px 10px; border-radius: 999px; margin-bottom: 18px; }
+  h1 { font-size: 42px; line-height: 1.28; margin: 0 0 16px; letter-spacing: 1px; font-weight: 800; }
+  h1 span { color: #7fe0cd; }
+  header p.lead { font-size: 17px; color: #cfdcd8; margin: 0 0 28px; }
+  .btns a { display: inline-block; padding: 12px 24px; border-radius: 10px; font-weight: 700; margin: 0 10px 10px 0; }
+  .btns a.primary { background: var(--accent-2); color: #08201c; }
+  .btns a.ghost { border: 1px solid #4d6a64; color: #dbe8e5; }
+  .btns a:hover { text-decoration: none; filter: brightness(1.05); }
+  .meta { margin-top: 20px; color: #93aba5; font-size: 13px; }
+  .shot { border-radius: 14px; overflow: hidden; box-shadow: 0 22px 50px rgba(0,0,0,.35); border: 1px solid rgba(255,255,255,.12); background: #fff; }
+  .shot img { display: block; width: 100%; }
+  section { padding: 60px 0; border-bottom: 1px solid var(--line); }
+  section.plain { border-bottom: 0; }
+  h2 { font-size: 28px; margin: 0 0 8px; letter-spacing: .5px; }
+  .sub { color: var(--sub); margin: 0 0 30px; }
+  .grid { display: grid; gap: 16px; }
+  .g3 { grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+  .g2 { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; }
+  .card h3 { margin: 0 0 6px; font-size: 16px; }
+  .card p { margin: 0; color: var(--sub); font-size: 14px; }
+  .card .ico { font-size: 22px; margin-bottom: 8px; display: block; }
+  .shotfig { margin: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: #fff; }
+  .shotfig img { display: block; width: 100%; }
+  .shotfig figcaption { padding: 10px 14px; font-size: 13px; color: var(--sub); border-top: 1px solid var(--line); background: #faf9f6; }
+  .steps { counter-reset: s; display: grid; gap: 14px; }
+  .step { display: flex; gap: 14px; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .step .n { flex: 0 0 30px; height: 30px; border-radius: 50%; background: var(--soft); color: var(--accent); font-weight: 800; display: flex; align-items: center; justify-content: center; }
+  .step p { margin: 0; font-size: 14.5px; color: var(--text); }
+  .step p b { color: var(--accent); }
+  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: 14.5px; }
+  th, td { text-align: left; padding: 11px 16px; border-bottom: 1px solid var(--line); }
+  th { background: #f1f0ea; font-size: 13.5px; }
+  tr:last-child td { border-bottom: 0; }
+  code, kbd { font-family: Consolas, "Courier New", monospace; background: #ecebe5; border-radius: 5px; padding: 2px 6px; font-size: 13px; color: #24342f; }
+  .code { background: #17201e; color: #d7e6e1; border-radius: 12px; padding: 18px 20px; font-family: Consolas, "Courier New", monospace; font-size: 13px; overflow: auto; line-height: 1.7; }
+  .code .c { color: #7fa59b; }
+  details { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin-bottom: 10px; }
+  details summary { cursor: pointer; font-weight: 700; }
+  details p { margin: 10px 0 0; color: var(--sub); font-size: 14.5px; }
+  .dlbox { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 24px 26px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
+  .dlbox h3 { margin: 0 0 4px; font-size: 18px; }
+  .dlbox p { margin: 0; color: var(--sub); font-size: 14px; }
+  .dlbox a.btn { display: inline-block; background: var(--accent); color: #fff; padding: 12px 24px; border-radius: 10px; font-weight: 700; }
+  .dlbox a.btn:hover { text-decoration: none; background: #0b5a4d; }
+  footer { padding: 36px 0 46px; color: var(--sub); font-size: 13.5px; }
+  footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px; }
+  footer a { color: var(--sub); margin-right: 16px; }
+  @media (max-width: 860px) {
+    header .grid { grid-template-columns: 1fr; }
+    h1 { font-size: 32px; }
+    .links a:not(.gh) { display: none; }
+    .links .gh { display: inline-block; }
+  }
+</style>
+</head>
+<body>
+
+<nav class="top">
+  <div class="wrap">
+    <a class="logo" href="#top"><i></i>茉莉录屏 <small>MoliRec</small></a>
+    <div class="links">
+      <a href="#features">功能特性</a>
+      <a href="#preview">界面预览</a>
+      <a href="#download">下载安装</a>
+      <a href="#start">快速上手</a>
+      <a href="#faq">常见问题</a>
+      <a class="gh" href="https://github.com/ThinkerZero2005/MoliRec" target="_blank" rel="noopener">GitHub 仓库</a>
+    </div>
+  </div>
+</nav>
+
+<header id="top">
+  <div class="wrap grid">
+    <div>
+      <span class="kicker">开源 · 免费 · 绿色免安装</span>
+      <h1>茉莉录屏<br><span>轻量、干净的 Windows 录屏小工具</span></h1>
+      <p class="lead">三步开始，录完即用。系统声与麦克风分轨录制（MP4 双音轨），支持压缩码率、多格式导出、摄像头画中画与崩溃自动恢复。无广告、无水印、无账号，不联网上传。</p>
+      <div class="btns">
+        <a class="primary" href="https://github.com/ThinkerZero2005/MoliRec/releases/latest">下载最新版（Windows x64）</a>
+        <a class="ghost" href="https://github.com/ThinkerZero2005/MoliRec" target="_blank" rel="noopener">查看源码与文档</a>
+      </div>
+      <div class="meta">v0.1.0 ｜ Windows 10 1903+ / Windows 11 x64 ｜ 单文件约 73MB（内置运行时） ｜ GPL-3.0</div>
+    </div>
+    <div class="shot"><img src="images/main-light.png" alt="茉莉录屏主界面"></div>
+  </div>
+</header>
+
+<section id="features">
+  <div class="wrap">
+    <h2>功能特性</h2>
+    <p class="sub">只保留录屏真正需要的功能，每一项都围绕“随手录一段”打磨。</p>
+    <div class="grid g3">
+      <div class="card"><span class="ico">🖥️</span><h3>三种录制范围</h3><p>全屏、指定窗口（列表选择）、区域框选（带遮罩，Esc 取消），并记住上次使用的范围。</p></div>
+      <div class="card"><span class="ico">🎧</span><h3>双音轨录制</h3><p>MP4 默认包含两条独立 AAC 音轨：<code>#1</code> 系统声音、<code>#2</code> 麦克风，音量分别可调，后期可分开编辑。</p></div>
+      <div class="card"><span class="ico">🔀</span><h3>额外混合音频</h3><p>勾选后录完额外输出一条 <code>*_mixed.m4a</code>（系统声 + 麦克风混合），方便直接发送或配到其他视频。</p></div>
+      <div class="card"><span class="ico">📊</span><h3>双路实时电平</h3><p>顶部悬浮条与设置页的试音检测都分别显示系统声、麦克风两条实时电平，确认设备正常再录。</p></div>
+      <div class="card"><span class="ico">🎛️</span><h3>悬浮控制条</h3><p>录制时主窗口自动隐藏，顶部悬浮条显示计时、双电平、麦克风静音、暂停与结束，悬浮条本身不会被录进画面。</p></div>
+      <div class="card"><span class="ico">⌨️</span><h3>全局热键</h3><p>默认 <kbd>Ctrl+Alt+R</kbd> 开始/结束、<kbd>Ctrl+Alt+P</kbd> 暂停、<kbd>Ctrl+Alt+S</kbd> 停止并保存，全部可改，被占用时会提示。</p></div>
+      <div class="card"><span class="ico">🗂️</span><h3>系统托盘</h3><p>托盘右键即可开始/停止录制、暂停、全屏/区域截图、开关摄像头与放大镜、打开保存文件夹、退出。</p></div>
+      <div class="card"><span class="ico">🗜️</span><h3>压缩码率</h3><p>把视频压小方便发微信/传网盘：720p / 1080p 预设或自定义码率与分辨率，低分辨率素材不会被放大。</p></div>
+      <div class="card"><span class="ico">🎞️</span><h3>多格式导出</h3><p>历史窗口可导出 WebM（VP9+Opus）、MKV（不重编码，保留双音轨）、M4A 与 MP3 音频（自动混合音轨）。</p></div>
+      <div class="card"><span class="ico">📷</span><h3>摄像头画中画</h3><p>圆形 / 圆角方形悬浮窗，可拖动位置；全屏与区域录制时会一并录入视频画面。</p></div>
+      <div class="card"><span class="ico">🔍</span><h3>放大镜</h3><p>跟随光标的 2 倍放大悬浮窗，讲解代码或小字时随时打开，同样按屏幕画面录入。</p></div>
+      <div class="card"><span class="ico">🛟</span><h3>崩溃保护与恢复</h3><p>视频分段落盘、音频实时写入；死机、断电或进程被杀后，下次启动自动恢复为可播放的 <code>*_已恢复.mp4</code>。</p></div>
+      <div class="card"><span class="ico">📸</span><h3>截图与历史</h3><p>全屏 / 区域截图保存 PNG；历史记录统一管理录制、截图与导出文件，显示时长、大小与类型。</p></div>
+      <div class="card"><span class="ico">🌗</span><h3>主题与语言</h3><p>深色 / 浅色 / 跟随系统；简体中文 / English 一键切换。设置与历史记录随程序文件夹便携保存。</p></div>
+      <div class="card"><span class="ico">💻</span><h3>命令行接口</h3><p><code>--cli</code> 子命令支持录制、截图、恢复、压缩、格式转换，方便脚本与自动化调用。</p></div>
+      <div class="card"><span class="ico">🔄</span><h3>检查更新</h3><p>设置页一键查询 GitHub Releases（默认仓库已配置），有新版本直接打开下载页面。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="preview">
+  <div class="wrap">
+    <h2>界面预览</h2>
+    <p class="sub">极简主界面，浅色与深色两套主题，所有操作在一个窗口内完成。</p>
+    <div class="grid g2">
+      <figure class="shotfig"><img src="images/main-light.png" alt="主界面 浅色"><figcaption>主界面 · 浅色主题</figcaption></figure>
+      <figure class="shotfig"><img src="images/main-dark.png" alt="主界面 深色"><figcaption>主界面 · 深色主题</figcaption></figure>
+      <figure class="shotfig"><img src="images/settings-light.png" alt="设置页"><figcaption>设置页：保存位置、帧率、画质、声音、试音检测、热键、更新</figcaption></figure>
+      <figure class="shotfig"><img src="images/compress-dark.png" alt="压缩视频"><figcaption>压缩视频：预设或自定义码率与分辨率</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<section id="download">
+  <div class="wrap">
+    <h2>下载与安装</h2>
+    <p class="sub">绿色压缩包，解压即用；不写注册表，无需安装 .NET 运行时。</p>
+    <div class="dlbox" style="margin-bottom:18px">
+      <div>
+        <h3>茉莉录屏 v0.1.0 · Windows x64</h3>
+        <p>约 86MB 压缩包 ｜ 含 MoliRec.exe、ffmpeg、README、LICENSE 与使用说明</p>
+      </div>
+      <a class="btn" href="https://github.com/ThinkerZero2005/MoliRec/releases/latest">前往 GitHub Releases 下载</a>
+    </div>
+    <div class="steps">
+      <div class="step"><div class="n">1</div><p>下载 <code>MoliRec-v0.1.0-win-x64.zip</code> 并解压到任意文件夹（例如 <code>D:\MoliRec</code>）。请保留包内的 <code>ffmpeg</code> 目录。</p></div>
+      <div class="step"><div class="n">2</div><p>双击 <b>MoliRec.exe</b>。若出现“Windows 已保护你的电脑”，点击“更多信息 → 仍要运行”（程序未购买代码签名证书，属正常现象）。</p></div>
+      <div class="step"><div class="n">3</div><p>选范围 → 点“开始录制” → 悬浮条点“结束”。默认保存在 <code>视频\茉莉录屏</code>，录完可一键打开文件夹或复制路径。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="start">
+  <div class="wrap">
+    <h2>快速上手</h2>
+    <p class="sub">默认设置下只需要三个动作。所有热键都能在“设置 → 快捷键”里修改。</p>
+    <div class="grid g2">
+      <div>
+        <table>
+          <thead><tr><th>快捷键</th><th>作用</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>Ctrl + Alt + R</kbd></td><td>开始 / 结束录制（切换）</td></tr>
+            <tr><td><kbd>Ctrl + Alt + P</kbd></td><td>暂停 / 继续录制</td></tr>
+            <tr><td><kbd>Ctrl + Alt + S</kbd></td><td>停止并保存</td></tr>
+          </tbody>
+        </table>
+        <p style="color:var(--sub);font-size:14px;margin-top:14px">默认保存位置：<code>C:\Users\&lt;用户名&gt;\Videos\茉莉录屏</code>，文件名形如 <code>茉莉录屏_20261216_143021.mp4</code>。</p>
+      </div>
+      <div class="code"><span class="c"># 也可以用命令行录制（不弹界面）</span>
+MoliRec.exe --cli record --mode full --duration 10 --out D:\demo.mp4
+MoliRec.exe --cli record --mode region --rect "300,200,640,400" --duration 5 --mix --out D:\region.mp4
+MoliRec.exe --cli compress --in D:\demo.mp4 --out D:\demo_small.mp4 --bitrate 2000 --height 720
+MoliRec.exe --cli convert  --in D:\demo.mp4 --to mkv
+MoliRec.exe --cli screenshot --out D:\shot.png</div>
+    </div>
+  </div>
+</section>
+
+<section id="faq">
+  <div class="wrap">
+    <h2>常见问题</h2>
+    <p class="sub">更多说明与已知限制见仓库 README。</p>
+    <details open><summary>录出来的视频没有声音？</summary><p>先看主界面是否勾选了“系统声音”和“麦克风”；系统声音需要有声音正在播放才有内容。MP4 内有两条音轨（#1 系统声音、#2 麦克风），可在播放器里切换音轨；也可在设置里点“开始检测”确认设备电平是否跳动。</p></details>
+    <details><summary>为什么 MP4 有两个音轨？能合成一条吗？</summary><p>双音轨是刻意设计，方便后期分别调节系统声与麦克风。录制时勾选“额外输出混合音频”，会同时生成混合好的 <code>*_mixed.m4a</code>。</p></details>
+    <details><summary>哪些画面录不了？</summary><p>受 DRM 保护的视频、部分游戏的独占全屏画面无法被系统捕获，会黑屏或录制失败（Windows 图形捕获机制限制，本工具不做绕过）；最小化的窗口需先还原才能录制。</p></details>
+    <details><summary>软件会联网或上传文件吗？</summary><p>不会。除在设置里主动点击“检查更新”访问 GitHub API 外，程序不发起网络请求；录制文件只保存在本地。</p></details>
+    <details><summary>支持 macOS / Linux 吗？</summary><p>暂不支持，目前仅面向 Windows 10 1903+ / Windows 11 x64。</p></details>
+    <details><summary>如何反馈问题？</summary><p>请在 <a href="https://github.com/ThinkerZero2005/MoliRec/issues" target="_blank" rel="noopener">GitHub Issues</a> 提交，附上系统版本、操作步骤与现象。</p></details>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div>© 2026 茉莉录屏 MoliRec · 以 GPL-3.0 许可开源 · 基于 .NET 8 / WPF / Windows.Graphics.Capture / WASAPI / FFmpeg</div>
+    <div>
+      <a href="https://github.com/ThinkerZero2005/MoliRec" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/ThinkerZero2005/MoliRec/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/ThinkerZero2005/MoliRec/issues" target="_blank" rel="noopener">Issues</a>
+      <a href="https://github.com/ThinkerZero2005/MoliRec/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

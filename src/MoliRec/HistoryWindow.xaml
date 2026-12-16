@@ -1,0 +1,70 @@
+<Window x:Class="MoliRec.HistoryWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="录制历史" Width="900" Height="580" MinWidth="760" MinHeight="460"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource BgBrush}"
+        Foreground="{DynamicResource TextBrush}"
+        FontFamily="Microsoft YaHei UI, Segoe UI"
+        UseLayoutRounding="True">
+    <Grid Margin="20,16,20,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid Grid.Row="0" Margin="0,0,0,10">
+            <TextBlock Tag="录制历史|Recording history" FontSize="16" FontWeight="Bold" VerticalAlignment="Center"/>
+            <Button x:Name="btnRefresh" HorizontalAlignment="Right" Tag="刷新|Refresh" Padding="12,5" Click="btnRefresh_Click"/>
+        </Grid>
+        <DataGrid x:Name="grid" Grid.Row="1"
+                  AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" SelectionUnit="FullRow"
+                  CanUserAddRows="False" CanUserDeleteRows="False" CanUserResizeRows="False" CanUserSortColumns="False"
+                  HeadersVisibility="Column" GridLinesVisibility="None" RowHeaderWidth="0"
+                  Background="{DynamicResource CardBrush}" Foreground="{DynamicResource TextBrush}"
+                  RowBackground="{DynamicResource CardBrush}" AlternatingRowBackground="{DynamicResource BgBrush}"
+                  BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                  HorizontalGridLinesBrush="Transparent" VerticalGridLinesBrush="Transparent"
+                  FontSize="12.5" RowHeight="30" Margin="0,0,0,10"
+                  MouseDoubleClick="grid_MouseDoubleClick">
+            <DataGrid.ColumnHeaderStyle>
+                <Style TargetType="DataGridColumnHeader">
+                    <Setter Property="Background" Value="{DynamicResource BgBrush}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource SubTextBrush}"/>
+                    <Setter Property="BorderThickness" Value="0,0,0,1"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+                    <Setter Property="Padding" Value="8,7"/>
+                    <Setter Property="FontSize" Value="12"/>
+                    <Setter Property="FontWeight" Value="SemiBold"/>
+                </Style>
+            </DataGrid.ColumnHeaderStyle>
+            <DataGrid.CellStyle>
+                <Style TargetType="DataGridCell">
+                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+                    <Setter Property="BorderThickness" Value="0"/>
+                    <Setter Property="Padding" Value="8,0"/>
+                </Style>
+            </DataGrid.CellStyle>
+            <DataGrid.Columns>
+                <DataGridTextColumn x:Name="colTime" Width="140" IsReadOnly="True"/>
+                <DataGridTextColumn x:Name="colName" Width="*" IsReadOnly="True"/>
+                <DataGridTextColumn x:Name="colDuration" Width="70" IsReadOnly="True"/>
+                <DataGridTextColumn x:Name="colSize" Width="84" IsReadOnly="True"/>
+                <DataGridTextColumn x:Name="colKind" Width="64" IsReadOnly="True"/>
+            </DataGrid.Columns>
+        </DataGrid>
+        <WrapPanel Grid.Row="2" Margin="0,0,0,8">
+            <Button x:Name="btnOpen" Tag="打开|Open" Padding="12,6" Margin="0,0,6,6" Click="btnOpen_Click"/>
+            <Button x:Name="btnFolder" Tag="打开文件夹|Show in folder" Padding="12,6" Margin="0,0,6,6" Click="btnFolder_Click"/>
+            <Button x:Name="btnCopy" Tag="复制路径|Copy path" Padding="12,6" Margin="0,0,6,6" Click="btnCopy_Click"/>
+            <Button x:Name="btnDelete" Tag="删除记录|Remove record" Padding="12,6" Margin="0,0,14,6" Click="btnDelete_Click"/>
+            <Button x:Name="btnWebm" Content="转 WebM" Padding="12,6" Margin="0,0,6,6" Click="btnWebm_Click"/>
+            <Button x:Name="btnMkv" Tag="转 MKV（不重编码）|To MKV (no re-encode)" Padding="12,6" Margin="0,0,6,6" Click="btnMkv_Click"/>
+            <Button x:Name="btnM4a" Tag="导出音频 M4A|Audio M4A" Padding="12,6" Margin="0,0,6,6" Click="btnM4a_Click"/>
+            <Button x:Name="btnMp3" Tag="导出音频 MP3|Audio MP3" Padding="12,6" Margin="0,0,6,6" Click="btnMp3_Click"/>
+            <Button x:Name="btnCompressThis" Tag="压缩码率…|Compress bitrate…" Padding="12,6" Margin="0,0,6,6" Click="btnCompressThis_Click"/>
+        </WrapPanel>
+        <TextBlock x:Name="tbStatus" Grid.Row="3" FontSize="12" Foreground="{DynamicResource SubTextBrush}" TextWrapping="Wrap" MinHeight="18"/>
+    </Grid>
+</Window>

@@ -1,0 +1,18 @@
+# build outputs
+src/**/bin/
+src/**/obj/
+release/
+# local dev tools / caches (FFmpeg, SDK zip etc.)
+tools/
+# test artifacts
+tests/
+# pre-research documents & workspace internals
+output/
+.workbuddy/
+*.zip
+*.user
+
+# internal working docs (not published)
+功能实现进度表.txt
+*.miora
+.git_backup*/
