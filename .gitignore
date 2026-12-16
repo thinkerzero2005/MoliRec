@@ -16,3 +16,6 @@ output/
 功能实现进度表.txt
 *.miora
 .git_backup*/
+
+# domestic landing site: keep the 86MB installer out of git
+site-cn/downloads/

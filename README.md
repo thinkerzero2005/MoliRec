@@ -21,6 +21,7 @@
 - 项目地址：<https://github.com/ThinkerZero2005/MoliRec>
 - 下载页面：<https://github.com/ThinkerZero2005/MoliRec/releases>
 - 项目主页：<https://thinkerzero2005.github.io/MoliRec/>
+- 国内直连下载页（无需梯子，同站直接下载）：<https://moli-rec.app.workbuddy.host/?sharecode=3FPDB6TBT6>
 - 问题反馈：<https://github.com/ThinkerZero2005/MoliRec/issues>
 
 ## 功能特性
@@ -85,7 +86,7 @@
 
 ## 下载与安装
 
-1. 打开 [Releases](https://github.com/ThinkerZero2005/MoliRec/releases) 页面，下载最新版本的 `MoliRec-v0.1.0-win-x64.zip`。
+1. 打开 [Releases](https://github.com/ThinkerZero2005/MoliRec/releases) 页面，下载最新版本的 `MoliRec-v0.1.0-win-x64.zip`。如果访问 GitHub 不便，也可以直接打开[国内直连下载页](https://moli-rec.app.workbuddy.host/?sharecode=3FPDB6TBT6)，在站内点击“立即下载”直接拿到同一个压缩包（无需梯子）。
 2. 解压到任意文件夹（例如 `D:\MoliRec`）。请**保留文件夹内的 `ffmpeg` 目录**，不要只单独拷走 `MoliRec.exe`。
 3. 双击 `MoliRec.exe`。若出现“Windows 已保护你的电脑”，点“更多信息 → 仍要运行”（程序没有购买代码签名证书，属正常现象）。
 
