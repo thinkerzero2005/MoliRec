@@ -17,5 +17,6 @@ output/
 *.miora
 .git_backup*/
 
-# domestic landing site: keep the 86MB installer out of git
-site-cn/downloads/
+# local domestic landing site & published-app marker (not part of public repo)
+site-cn/
+.wbapp_*.genie
