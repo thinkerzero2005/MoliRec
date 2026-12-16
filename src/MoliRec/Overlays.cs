@@ -225,7 +225,7 @@ public sealed class CountdownWindow : Window
             int x = monitor.Bounds.X + monitor.Bounds.W / 2 - 90;
             int y = monitor.Bounds.Y + 110;
             Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, y, 180, 180, Native.SWP_SHOWWINDOW | Native.SWP_NOACTIVATE);
-            try { Native.SetWindowDisplayAffinity(hwnd, Native.WDA_EXCLUDEFROMCAPTURE); } catch { }
+            try { if (Environment.GetEnvironmentVariable("MOLIREC_CAPTURE_OVERLAYS") != "1") Native.SetWindowDisplayAffinity(hwnd, Native.WDA_EXCLUDEFROMCAPTURE); } catch { }
         };
     }
 
@@ -310,6 +310,8 @@ public sealed class FloatingBarWindow : Window
                 Cursor = Cursors.Hand,
                 Child = label,
             };
+            // 阻止点击按钮时冒泡到 _root 触发 DragMove()；否则按钮的 MouseLeftButtonUp 永远收不到（悬浮条上的按钮点不动）
+            b.MouseLeftButtonDown += (_, e) => { e.Handled = true; };
             return b;
         }
 
@@ -352,7 +354,8 @@ public sealed class FloatingBarWindow : Window
         SourceInitialized += (_, _) =>
         {
             var hwnd = new WindowInteropHelper(this).Handle;
-            try { Native.SetWindowDisplayAffinity(hwnd, Native.WDA_EXCLUDEFROMCAPTURE); } catch { }
+            // 仅用于宣传片/演示录制：设置 MOLIREC_CAPTURE_OVERLAYS=1 时允许把悬浮条录进画面；正常使用仍不进入画面
+            try { if (Environment.GetEnvironmentVariable("MOLIREC_CAPTURE_OVERLAYS") != "1") Native.SetWindowDisplayAffinity(hwnd, Native.WDA_EXCLUDEFROMCAPTURE); } catch { }
             var wa = System.Windows.Forms.Screen.PrimaryScreen?.WorkingArea ?? new System.Drawing.Rectangle(0, 0, 1920, 1080);
             // 创建后按实际尺寸居中到主屏顶部
             Dispatcher.BeginInvoke(new Action(() =>

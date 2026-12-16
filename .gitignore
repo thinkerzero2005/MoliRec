@@ -20,3 +20,6 @@ output/
 # local domestic landing site & published-app marker (not part of public repo)
 site-cn/
 .wbapp_*.genie
+
+# 本地视频素材与成片（体积大，不进入源码仓库）
+videos/
