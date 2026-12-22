@@ -155,17 +155,17 @@ public static class CliRunner
                 int pauseMs = int.TryParse(Get(args, "--pause-ms", "0"), out var pm) ? pm : 0;
                 if (pauseAt > 0 && pauseMs > 0 && pauseAt < duration)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(pauseAt), cts.Token);
+                    await WaitLoggedAsync(session, pauseAt, cts.Token);
                     session.SetPaused(true);
                     Log($"paused at {pauseAt:0.0}s for {pauseMs}ms");
                     await Task.Delay(pauseMs, cts.Token);
                     session.SetPaused(false);
                     Log("resumed");
-                    await Task.Delay(TimeSpan.FromSeconds(duration - pauseAt), cts.Token);
+                    await WaitLoggedAsync(session, duration - pauseAt, cts.Token);
                 }
                 else
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(duration), cts.Token);
+                    await WaitLoggedAsync(session, duration, cts.Token);
                 }
             }
             catch (TaskCanceledException) { Log("cancelled by ctrl+c"); }
@@ -203,11 +203,24 @@ public static class CliRunner
             height = res.Height,
             fps = res.Fps,
             frames = res.Frames,
+            warning = res.Warning,
         };
         var json = JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         Log("result: " + json.Replace("\n", " "));
         try { Console.WriteLine(json); } catch { }
         return res.Success ? 0 : 1;
+    }
+
+    private static async Task WaitLoggedAsync(RecordingSession session, double seconds, CancellationToken ct)
+    {
+        var end = DateTime.UtcNow.AddSeconds(seconds);
+        while (DateTime.UtcNow < end)
+        {
+            var n = session.TakeNotice();
+            if (!string.IsNullOrEmpty(n)) Log("notice: " + n + (session.IsCaptureStalled ? " [capture stalled]" : ""));
+            var remain = end - DateTime.UtcNow;
+            await Task.Delay(remain < TimeSpan.FromMilliseconds(100) ? (remain > TimeSpan.Zero ? remain : TimeSpan.Zero) : TimeSpan.FromMilliseconds(100), ct);
+        }
     }
 
     private static int ScreenshotCmd(string[] args)

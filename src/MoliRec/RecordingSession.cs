@@ -26,6 +26,8 @@ public sealed class RecordingResult
     public int Height { get; set; }
     public int Fps { get; set; }
     public int Frames { get; set; }
+    /// <summary>录制结束后给用户的非致命提醒（例如系统声轨几乎为空）。</summary>
+    public string? Warning { get; set; }
 }
 
 public sealed class RecordingSession : IDisposable
@@ -46,6 +48,25 @@ public sealed class RecordingSession : IDisposable
     private double _pausedAccumMs;
     private double _pauseStartMs;
     private long _framesWritten;
+
+    // 采集断流时的“自动暂停”：画面长时间没有新帧（典型：独占全屏游戏抓不到画面）时，
+    // 不再把旧帧当新帧继续推进时间轴，而是把音画两条时间线的推进一起冻结，等新帧到来再继续，
+    // 避免录出“画面冻结/落后、声音继续走”的声画错位文件。
+    private const double StallPauseMs = 800;
+    private volatile bool _autoPaused;
+    private double _autoPauseAccumMs;
+    private double _autoPauseStartMs;
+    private volatile string? _notice;
+
+    public bool IsCaptureStalled => _autoPaused;
+
+    /// <summary>取走并清空一条一次性提示（采集断流自动暂停 / 系统声采集中断自动恢复等）。</summary>
+    public string? TakeNotice()
+    {
+        var n = _notice;
+        if (n != null) { _notice = null; return n; }
+        return _audio?.TakeNotice();
+    }
 
     public string TempDir { get; private set; } = "";
     public string FinalPath { get; private set; } = "";
@@ -71,6 +92,8 @@ public sealed class RecordingSession : IDisposable
             if (!_clock.IsRunning) return TimeSpan.Zero;
             double now = _clock.Elapsed.TotalMilliseconds;
             double active = _paused ? (_pauseStartMs - _pausedAccumMs) : (now - _pausedAccumMs);
+            active -= _autoPauseAccumMs;
+            if (_autoPaused) active -= (now - _autoPauseStartMs);
             return TimeSpan.FromMilliseconds(Math.Max(0, active));
         }
     }
@@ -172,6 +195,24 @@ public sealed class RecordingSession : IDisposable
         return Path.Combine(dir, name);
     }
 
+    private void EnterAutoPause()
+    {
+        if (_autoPaused) return;
+        _autoPauseStartMs = _clock.Elapsed.TotalMilliseconds;
+        _autoPaused = true;
+        _audio?.SetPaused(_paused || _autoPaused);
+        _notice = Loc.S("画面超过 0.8 秒未更新，已自动暂停计时（若是全屏游戏，请改用「无边框窗口」）",
+                        "Screen hasn't updated for 0.8s; timing paused (use Borderless Window for fullscreen games)");
+    }
+
+    private void ExitAutoPause()
+    {
+        if (!_autoPaused) return;
+        _autoPauseAccumMs += _clock.Elapsed.TotalMilliseconds - _autoPauseStartMs;
+        _autoPaused = false;
+        _audio?.SetPaused(_paused || _autoPaused);
+    }
+
     private void WriterLoop()
     {
         int frameBytes = Width * Height * 4;
@@ -179,6 +220,8 @@ public sealed class RecordingSession : IDisposable
         bool haveFrame = false;
         double intervalTicks = Stopwatch.Frequency / (double)Fps;
         long next = Stopwatch.GetTimestamp();
+        long lastNewFrame = next;
+        long lastStallCheck = 0;
         try
         {
             while (_running)
@@ -187,7 +230,24 @@ public sealed class RecordingSession : IDisposable
                 {
                     Thread.Sleep(4);
                     next = Stopwatch.GetTimestamp();
+                    lastNewFrame = next;
                     continue;
+                }
+                if (_autoPaused)
+                {
+                    // 断流自动暂停中：只等新帧，不写帧、不推进时间轴
+                    if (_capturer!.TryGrabFrame(frame))
+                    {
+                        haveFrame = true;
+                        lastNewFrame = Stopwatch.GetTimestamp();
+                        ExitAutoPause();
+                        next = Stopwatch.GetTimestamp() - (long)intervalTicks;
+                    }
+                    else
+                    {
+                        Thread.Sleep(8);
+                        continue;
+                    }
                 }
                 long now = Stopwatch.GetTimestamp();
                 double waitMs = (next - now) * 1000.0 / Stopwatch.Frequency;
@@ -198,7 +258,29 @@ public sealed class RecordingSession : IDisposable
                 }
                 if (waitMs > 0) Thread.SpinWait(150);
 
-                if (_capturer!.TryGrabFrame(frame)) haveFrame = true;
+                bool got = _capturer!.TryGrabFrame(frame);
+                if (got)
+                {
+                    haveFrame = true;
+                    lastNewFrame = Stopwatch.GetTimestamp();
+                }
+                else
+                {
+                    long t = Stopwatch.GetTimestamp();
+                    if ((t - lastStallCheck) * 1000.0 / Stopwatch.Frequency >= 150)
+                    {
+                        lastStallCheck = t;
+                        double silentMs = (t - lastNewFrame) * 1000.0 / Stopwatch.Frequency;
+                        // 只有“前台是类似独占全屏的无标题栏全屏窗口”才判定为抓屏被阻断；
+                        // 普通桌面/窗口画面静止时不暂停（继续重复上一帧是正确的，音频也继续）。
+                        if (silentMs >= StallPauseMs && (!haveFrame || Native.IsForegroundExclusiveLike()))
+                        {
+                            EnterAutoPause();
+                            next = Stopwatch.GetTimestamp();
+                            continue;
+                        }
+                    }
+                }
                 if (haveFrame)
                 {
                     _stdin!.Write(frame, 0, frameBytes);
@@ -221,6 +303,7 @@ public sealed class RecordingSession : IDisposable
         if (!_running || _paused == paused) return;
         if (paused)
         {
+            if (_autoPaused) ExitAutoPause(); // 用户手动暂停接管自动暂停
             _pauseStartMs = _clock.Elapsed.TotalMilliseconds;
             _paused = true;
         }
@@ -229,7 +312,7 @@ public sealed class RecordingSession : IDisposable
             _pausedAccumMs += _clock.Elapsed.TotalMilliseconds - _pauseStartMs;
             _paused = false;
         }
-        _audio?.SetPaused(paused);
+        _audio?.SetPaused(_paused || _autoPaused);
     }
 
     public void SetMicMuted(bool muted)
@@ -242,6 +325,7 @@ public sealed class RecordingSession : IDisposable
     {
         var result = new RecordingResult { Fps = Fps };
         _running = false;
+        if (_autoPaused) ExitAutoPause();
         _paused = false;
         try { _writer?.Join(2500); } catch { }
         _clock.Stop();
@@ -263,6 +347,21 @@ public sealed class RecordingSession : IDisposable
         catch { }
 
         try { _audio?.Stop(TimeSpan.FromSeconds(activeSeconds)); } catch { }
+        // 收尾前检查系统声轨是否几乎没采到数据（独占全屏/独占音频时 WASAPI 环回会拿不到游戏声音）
+        try
+        {
+            if (_settings.SystemAudioEnabled && HasSystemAudio)
+            {
+                var sysTrack = _audio?.System?.Track;
+                if (sysTrack != null && sysTrack.Rms < 0.0015)
+                {
+                    result.Warning = Loc.S(
+                        "本次几乎没有录到系统声音：若游戏或播放器使用「独占全屏」或「独占音频」，系统声音不会被采集；建议改用「无边框窗口」并确认游戏输出到默认播放设备。",
+                        "Almost no system audio was captured. If the game/player uses exclusive fullscreen or exclusive audio, switch to Borderless Window and keep audio on the default output device.");
+                }
+            }
+        }
+        catch { }
         // 必须在 mux 之前关闭 WAV（回写文件头中的真实长度），否则 ffmpeg 读到的头仍是 0
         try { _audio?.Dispose(); } catch { }
         try { _capturer?.Dispose(); } catch { }

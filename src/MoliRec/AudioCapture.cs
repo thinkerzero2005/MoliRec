@@ -60,12 +60,13 @@ public sealed class PcmTrack : IDisposable
 {
     public const int OutRate = 48000;
     private readonly FileStream _fs;
-    private readonly WaveFormat _inFormat;
-    private readonly bool _isFloat;
-    private readonly int _bytesPerSample;
-    private readonly int _channels;
-    private readonly int _inRate;
-    private readonly double _step; // 每个输入帧对应的输出帧数（inRate / 48000）
+    private readonly object _sync = new();
+    private WaveFormat _inFormat;
+    private bool _isFloat;
+    private int _bytesPerSample;
+    private int _channels;
+    private int _inRate;
+    private double _step; // 每个输入帧对应的输出帧数（inRate / 48000）
 
     private double _pos;          // 0..1 区间内的插值位置
     private bool _hasPrev;
@@ -74,8 +75,12 @@ public sealed class PcmTrack : IDisposable
     private readonly byte[] _outBuf = new byte[8192];
     private int _outLen;
     private long _frames;         // 已写出的输出帧（48k 立体声帧）
-    public long Frames => _frames;
-    public double DurationSeconds => _frames / (double)OutRate;
+    private double _sumSq;        // 能量累计（用于录完后判断这一路是否几乎没声）
+    private long _sqCount;
+    public long Frames { get { lock (_sync) return _frames; } }
+    public double DurationSeconds => Frames / (double)OutRate;
+    /// <summary>整条（含补静音）输出轨的 RMS 电平 0..1。</summary>
+    public double Rms { get { lock (_sync) return _sqCount > 0 ? Math.Sqrt(_sumSq / _sqCount) : 0; } }
     public float Level { get; private set; }
     public double Volume { get; set; } = 1.0;
     public volatile bool Muted;
@@ -91,15 +96,32 @@ public sealed class PcmTrack : IDisposable
     {
         FilePath = path;
         _inFormat = inFormat;
-        _inRate = inFormat.SampleRate;
-        _channels = inFormat.Channels;
-        _isFloat = inFormat.Encoding == WaveFormatEncoding.IeeeFloat ||
-                   (inFormat.Encoding == WaveFormatEncoding.Extensible && inFormat.BitsPerSample == 32);
-        _bytesPerSample = inFormat.BitsPerSample / 8;
-        if (_bytesPerSample <= 0) _bytesPerSample = 2;
-        _step = _inRate / (double)OutRate;
+        ApplyFormat(inFormat);
         _fs = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.Read, 1 << 16);
         WriteHeader(0);
+    }
+
+    private void ApplyFormat(WaveFormat fmt)
+    {
+        _inRate = fmt.SampleRate;
+        _channels = fmt.Channels;
+        _isFloat = fmt.Encoding == WaveFormatEncoding.IeeeFloat ||
+                   (fmt.Encoding == WaveFormatEncoding.Extensible && fmt.BitsPerSample == 32);
+        _bytesPerSample = fmt.BitsPerSample / 8;
+        if (_bytesPerSample <= 0) _bytesPerSample = 2;
+        _step = _inRate / (double)OutRate;
+    }
+
+    /// <summary>采集源重建后输入格式可能改变（例如输出设备被切换），在继续写入同一 WAV 前调用。</summary>
+    public void ResetInputFormat(WaveFormat fmt)
+    {
+        lock (_sync)
+        {
+            _inFormat = fmt;
+            ApplyFormat(fmt);
+            _hasPrev = false;
+            _pos = 0;
+        }
     }
 
     private void WriteHeader(long dataLen)
@@ -146,42 +168,45 @@ public sealed class PcmTrack : IDisposable
 
     public void WriteInput(byte[] buffer, int bytes)
     {
-        if (_closed || Paused) return;
-        LastDataTick = global::System.Diagnostics.Stopwatch.GetTimestamp();
-        int frameBytes = _channels * _bytesPerSample;
-        if (frameBytes <= 0) return;
-        int frames = bytes / frameBytes;
-        int off = 0;
-        for (int i = 0; i < frames; i++)
+        lock (_sync)
         {
-            float l, r;
-            if (_channels == 1)
+            if (_closed || Paused) return;
+            LastDataTick = global::System.Diagnostics.Stopwatch.GetTimestamp();
+            int frameBytes = _channels * _bytesPerSample;
+            if (frameBytes <= 0) return;
+            int frames = bytes / frameBytes;
+            int off = 0;
+            for (int i = 0; i < frames; i++)
             {
-                l = r = ReadSample(buffer, off);
-            }
-            else
-            {
-                l = ReadSample(buffer, off);
-                r = ReadSample(buffer, off + _bytesPerSample);
-            }
-            off += frameBytes;
+                float l, r;
+                if (_channels == 1)
+                {
+                    l = r = ReadSample(buffer, off);
+                }
+                else
+                {
+                    l = ReadSample(buffer, off);
+                    r = ReadSample(buffer, off + _bytesPerSample);
+                }
+                off += frameBytes;
 
-            if (!_hasPrev)
-            {
-                _prevL = l; _prevR = r; _hasPrev = true; _pos = 0;
-                continue;
+                if (!_hasPrev)
+                {
+                    _prevL = l; _prevR = r; _hasPrev = true; _pos = 0;
+                    continue;
+                }
+                while (_pos < 1.0)
+                {
+                    float ol = (float)(_prevL + (l - _prevL) * _pos);
+                    float or = (float)(_prevR + (r - _prevR) * _pos);
+                    EmitFrame(ol, or);
+                    _pos += _step;
+                }
+                _pos -= 1.0;
+                _prevL = l; _prevR = r;
             }
-            while (_pos < 1.0)
-            {
-                float ol = (float)(_prevL + (l - _prevL) * _pos);
-                float or = (float)(_prevR + (r - _prevR) * _pos);
-                EmitFrame(ol, or);
-                _pos += _step;
-            }
-            _pos -= 1.0;
-            _prevL = l; _prevR = r;
+            FlushOut();
         }
-        FlushOut();
     }
 
     private void EmitFrame(float l, float r)
@@ -200,6 +225,7 @@ public sealed class PcmTrack : IDisposable
         _outBuf[_outLen++] = (byte)((sr >> 8) & 0xff);
         _frames++;
         double m = ((double)l * l + (double)r * r) * 0.5;
+        _sumSq += m; _sqCount++;
         _rmsAccum += m; _rmsFrames++;
         if (_rmsFrames >= 1024)
         {
@@ -223,32 +249,38 @@ public sealed class PcmTrack : IDisposable
     /// <summary>用静音补齐到指定帧数（保证系统声/麦克风两轨与视频等长）。</summary>
     public void PadTo(long targetFrames)
     {
-        if (_closed) return;
-        while (_frames < targetFrames)
+        lock (_sync)
         {
-            long n = Math.Min(targetFrames - _frames, 2048);
-            for (int i = 0; i < n; i++)
+            if (_closed) return;
+            while (_frames < targetFrames)
             {
-                EmitFrame(0, 0);
+                long n = Math.Min(targetFrames - _frames, 2048);
+                for (int i = 0; i < n; i++)
+                {
+                    EmitFrame(0, 0);
+                }
             }
+            FlushOut();
         }
-        FlushOut();
     }
 
     public void Close()
     {
-        if (_closed) return;
-        FlushOut();
-        _closed = true;
-        try
+        lock (_sync)
         {
-            long dataLen = _frames * 4;
-            _fs.Flush();
-            WriteHeader(dataLen);
-            _fs.Flush();
-            _fs.Dispose();
+            if (_closed) return;
+            FlushOut();
+            _closed = true;
+            try
+            {
+                long dataLen = _frames * 4;
+                _fs.Flush();
+                WriteHeader(dataLen);
+                _fs.Flush();
+                _fs.Dispose();
+            }
+            catch { }
         }
-        catch { }
     }
 
     public void Dispose() => Close();
@@ -259,28 +291,32 @@ public sealed class AudioSource : IDisposable
     private IWaveIn? _capture;
     private readonly PcmTrack _track;
     private readonly bool _isSystem;
+    private readonly string _micDeviceName;
+    private readonly object _sync = new();
     private volatile bool _stopping;
+    private volatile bool _disposed;
     public PcmTrack Track => _track;
+    /// <summary>采集流异常停止（设备失效/被独占占用等），可调用 <see cref="TryRestart"/> 重建。</summary>
     public bool Failed { get; private set; }
     public string? Error { get; private set; }
+    public long LastPacketTick { get; private set; } = global::System.Diagnostics.Stopwatch.GetTimestamp();
 
     public AudioSource(bool isSystem, string micDeviceName, string wavPath)
     {
         _isSystem = isSystem;
-        if (isSystem)
-        {
-            var cap = new WasapiLoopbackCapture();
-            _capture = cap;
-            _track = new PcmTrack(wavPath, cap.WaveFormat);
-        }
-        else
-        {
-            var dev = AudioDevices.FindInputDevice(micDeviceName);
-            if (dev == null) throw new InvalidOperationException("No microphone device");
-            var cap = new WasapiCapture(dev, false, 30);
-            _capture = cap;
-            _track = new PcmTrack(wavPath, cap.WaveFormat);
-        }
+        _micDeviceName = micDeviceName;
+        var cap = CreateCapture();
+        _capture = cap;
+        _track = new PcmTrack(wavPath, cap.WaveFormat);
+    }
+
+    private IWaveIn CreateCapture()
+    {
+        if (_isSystem)
+            return new WasapiLoopbackCapture();
+        var dev = AudioDevices.FindInputDevice(_micDeviceName);
+        if (dev == null) throw new InvalidOperationException("No microphone device");
+        return new WasapiCapture(dev, false, 30);
     }
 
     public void Start()
@@ -289,34 +325,91 @@ public sealed class AudioSource : IDisposable
         cap.DataAvailable += OnData;
         cap.RecordingStopped += OnStopped;
         cap.StartRecording();
+        LastPacketTick = global::System.Diagnostics.Stopwatch.GetTimestamp();
     }
 
     private void OnData(object? sender, WaveInEventArgs e)
     {
-        if (_stopping) return;
+        if (_stopping || _disposed) return;
+        if (!ReferenceEquals(sender, _capture)) return;
+        LastPacketTick = global::System.Diagnostics.Stopwatch.GetTimestamp();
         try { _track.WriteInput(e.Buffer, e.BytesRecorded); } catch { }
     }
 
     private void OnStopped(object? sender, StoppedEventArgs e)
     {
-        if (!_stopping && e.Exception != null)
+        if (_stopping || _disposed) return;
+        if (!ReferenceEquals(sender, _capture)) return;
+        // 非主动 Stop 的 RecordingStopped：音频设备被切换/失效、被独占占用等，标记为故障交给引擎自动重建
+        Failed = true;
+        Error = e.Exception?.Message ?? "capture stopped unexpectedly";
+    }
+
+    /// <summary>重建采集流（设备变更 / 失效后自恢复）。成功返回 true。</summary>
+    public bool TryRestart()
+    {
+        lock (_sync)
         {
-            Failed = true; Error = e.Exception.Message;
+            if (_stopping || _disposed) return false;
+            try
+            {
+                var old = _capture;
+                if (old != null)
+                {
+                    try { old.DataAvailable -= OnData; } catch { }
+                    try { old.RecordingStopped -= OnStopped; } catch { }
+                    try { old.StopRecording(); } catch { }
+                    try { old.Dispose(); } catch { }
+                }
+                _capture = null;
+                var cap = CreateCapture();
+                // 新设备格式可能变化（采样率/位深/声道），通知 PcmTrack 切换输入格式
+                _track.ResetInputFormat(cap.WaveFormat);
+                cap.DataAvailable += OnData;
+                cap.RecordingStopped += OnStopped;
+                _capture = cap;
+                cap.StartRecording();
+                LastPacketTick = global::System.Diagnostics.Stopwatch.GetTimestamp();
+                Failed = false;
+                Error = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Failed = true;
+                Error = ex.Message;
+                return false;
+            }
         }
     }
 
     public void Stop()
     {
         _stopping = true;
-        try { _capture?.StopRecording(); } catch { }
+        lock (_sync)
+        {
+            try { _capture?.StopRecording(); } catch { }
+        }
     }
 
     public void Dispose()
     {
         _stopping = true;
-        try { if (_capture != null) { _capture.DataAvailable -= OnData; _capture.RecordingStopped -= OnStopped; } } catch { }
-        try { _capture?.Dispose(); } catch { }
-        _capture = null;
+        _disposed = true;
+        lock (_sync)
+        {
+            try
+            {
+                if (_capture != null)
+                {
+                    _capture.DataAvailable -= OnData;
+                    _capture.RecordingStopped -= OnStopped;
+                    _capture.Dispose();
+                }
+            }
+            catch { }
+            _capture = null;
+        }
         _track.Close();
     }
 }
@@ -338,9 +431,20 @@ public sealed class RecordingAudioEngine : IDisposable
     private double _pauseStartMs;
     private volatile bool _paused;
     private volatile bool _closed;
+    private volatile string? _notice;
+    private long _sysNextTry, _micNextTry;
+    private int _sysTries, _micTries;
 
     public float SystemLevel { get; private set; }
     public float MicLevel { get; private set; }
+
+    /// <summary>取走并清空一条一次性提示（自动恢复/采集中断等）。</summary>
+    public string? TakeNotice()
+    {
+        var n = _notice;
+        _notice = null;
+        return n;
+    }
 
     public RecordingAudioEngine(string tempDir, AppSettings settings, string? micDeviceNameOverride = null)
     {
@@ -416,6 +520,9 @@ public sealed class RecordingAudioEngine : IDisposable
             if (target <= 0) return;
             double nowTicks = global::System.Diagnostics.Stopwatch.GetTimestamp();
             double freq = global::System.Diagnostics.Stopwatch.Frequency;
+            // 采集流出错（设备失效/被独占占用等）时自动重建，避免剩余时间一直补静音
+            RecoverIfNeeded(System, true, nowTicks, freq);
+            RecoverIfNeeded(Mic, false, nowTicks, freq);
             // 只有某一路超过 200ms 没有新数据（例如系统静音时回环采集不出包）才补静音，
             // 避免正常的分块到达被误判为“缺数据”而重复补零。
             if (System?.Track != null && (nowTicks - System.Track.LastDataTick) / freq > 0.2) System.Track.PadTo(target);
@@ -424,6 +531,27 @@ public sealed class RecordingAudioEngine : IDisposable
             MicLevel = (Mic != null && !MicMuted) ? Mic.Track.Level : 0;
         }
         catch { }
+    }
+
+    private void RecoverIfNeeded(AudioSource? src, bool isSystem, double nowTicks, double freq)
+    {
+        if (src == null || !src.Failed) return;
+        ref long nextTry = ref isSystem ? ref _sysNextTry : ref _micNextTry;
+        ref int tries = ref isSystem ? ref _sysTries : ref _micTries;
+        if (nowTicks < nextTry) return;
+        nextTry = (long)(nowTicks + freq * (tries >= 3 ? 3.0 : 1.5));
+        tries++;
+        string name = isSystem ? Loc.S("系统声音", "System audio") : Loc.S("麦克风", "Microphone");
+        if (src.TryRestart())
+        {
+            tries = 0;
+            _notice = name + Loc.S("采集中断后已自动恢复。", " capture recovered automatically.");
+        }
+        else if (tries == 1 || tries == 4)
+        {
+            _notice = name + Loc.S("采集中断，正在尝试自动恢复…（若长时间未恢复，请检查默认音频设备是否被切换或被独占占用）",
+                                  " capture stopped; trying to recover… (check the default audio device if this persists)");
+        }
     }
 
     /// <summary>停止采集并补齐到当前活动时长，返回两路轨道是否存在。</summary>

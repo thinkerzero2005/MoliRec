@@ -454,6 +454,15 @@ public partial class MainWindow : Window
         {
             _bar.SetTime(t);
             _bar.SetLevels(session.SystemLevel, session.MicLevel);
+            _bar.SetNotice(session.IsCaptureStalled
+                ? Loc.S("画面未更新，已自动暂停（全屏游戏请改无边框窗口）", "No new frames; paused (use Borderless Window for fullscreen games)")
+                : null);
+        }
+        var notice = session.TakeNotice();
+        if (!string.IsNullOrEmpty(notice))
+        {
+            tbStatus.Text = notice;
+            Tray?.ShowBalloon(Loc.S("茉莉录屏", "MoliRec"), notice);
         }
     }
 
@@ -521,6 +530,11 @@ public partial class MainWindow : Window
             ShowSavedPanel(Loc.S("录制已保存", "Recording saved"), res.FinalPath!, sub);
             tbStatus.Text = "";
             Tray?.ShowBalloon(Loc.S("茉莉录屏", "MoliRec"), Loc.S("录制已保存：", "Saved: ") + Path.GetFileName(res.FinalPath));
+            if (!string.IsNullOrEmpty(res.Warning))
+            {
+                tbStatus.Text = res.Warning!;
+                Tray?.ShowBalloon(Loc.S("茉莉录屏", "MoliRec"), res.Warning!);
+            }
             if (S.AutoOpenFolder) OpenFolderSelect(res.FinalPath!);
         }
         else

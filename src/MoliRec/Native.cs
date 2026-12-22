@@ -165,4 +165,58 @@ public static class Native
         }
         catch { }
     }
+
+    // ---------- 采集断流/全屏判定（用于避免独占全屏抓不到画面时声画错位） ----------
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hWnd);
+
+    private static readonly HashSet<string> FullscreenNonGameProcs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // 这些程序全屏但通常不是“独占全屏游戏”：演示文稿、浏览器、播放器、系统外壳。
+        // 它们画面静止时不应触发自动暂停（例如全屏放 PPT 讲解、看静态网页）。
+        "explorer", "ApplicationFrameHost", "SystemSettings", "ShellExperienceHost", "SearchHost",
+        "msedge", "chrome", "firefox", "opera", "iexplore", "360se", "360chrome", "qqbrowser", "brave", "vivaldi",
+        "POWERPNT", "wpp", "wpsoffice", "wps", "et", "Acrobat", "AcroRd32", "AcroCEF", "SumatraPDF", "FoxitPDFReader", "FoxitPDFEditor",
+        "Video.UI", "Music.UI", "Microsoft.Media.Player", "PotPlayerMini64", "PotPlayerMini", "PotPlayer", "vlc", "wmplayer", "mpv",
+        "WorkBuddy-app", "WorkBuddy", "Code", "devenv",
+    };
+
+    /// <summary>
+    /// 判断前台是否像“全屏游戏/独占全屏应用”：窗口不是最大化普通窗口、没有标题栏、覆盖所在显示器 ≥95%，
+    /// 且进程不在演示/浏览器/播放器排除名单里。用于在抓屏断流时决定是否自动暂停音画时间线。
+    /// </summary>
+    public static bool IsForegroundExclusiveLike()
+    {
+        try
+        {
+            var h = GetForegroundWindow();
+            if (h == IntPtr.Zero) return false;
+            if (IsZoomed(h)) return false; // 最大化窗口（带标题栏）不是独占全屏
+            var sb = new StringBuilder(128);
+            GetClassName(h, sb, sb.Capacity);
+            var cls = sb.ToString();
+            if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" || cls.StartsWith("ApplicationManager_", StringComparison.Ordinal))
+                return false;
+            long style = GetWindowLongPtr(h, -16).ToInt64();
+            if ((style & 0x00C00000L) == 0x00C00000L) return false; // 有标题栏 = 普通窗口
+            if (!GetWindowRect(h, out var r)) return false;
+            int w = r.Right - r.Left, hh = r.Bottom - r.Top;
+            if (w <= 0 || hh <= 0) return false;
+            var hMon = MonitorFromWindow(h, 2);
+            var mi = new MONITORINFOEX { cbSize = Marshal.SizeOf<MONITORINFOEX>() };
+            if (!GetMonitorInfo(hMon, ref mi)) return false;
+            int mw = mi.rcMonitor.Right - mi.rcMonitor.Left, mh = mi.rcMonitor.Bottom - mi.rcMonitor.Top;
+            if (mw <= 0 || mh <= 0) return false;
+            if (w < mw * 0.95 || hh < mh * 0.95) return false;
+            GetWindowThreadProcessId(h, out var pid);
+            if (pid == (uint)Environment.ProcessId) return false;
+            string proc = "";
+            try { proc = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { }
+            if (proc.Length > 0 && FullscreenNonGameProcs.Contains(proc)) return false;
+            return true;
+        }
+        catch { return false; }
+    }
 }

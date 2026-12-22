@@ -112,7 +112,7 @@
         <a class="ghost" href="https://moli-rec.app.workbuddy.host/?sharecode=3FPDB6TBT6" target="_blank" rel="noopener">国内直连下载页</a>
         <a class="ghost" href="https://github.com/ThinkerZero2005/MoliRec" target="_blank" rel="noopener">查看源码与文档</a>
       </div>
-      <div class="meta">v0.1.0 ｜ Windows 10 1903+ / Windows 11 x64 ｜ 单文件约 73MB（内置运行时） ｜ GPL-3.0</div>
+      <div class="meta">v0.1.0 ｜ Windows 10 / 11 x64 ｜ 单文件约 73MB（内置运行时） ｜ GPL-3.0 ｜ 更新于 2026-12-22</div>
     </div>
     <div class="shot"><img src="images/main-light.png" alt="茉莉录屏主界面"></div>
   </div>
@@ -207,7 +207,7 @@ MoliRec.exe --cli screenshot --out D:\shot.png</div>
     <p class="sub">更多说明与已知限制见仓库 README。</p>
     <details open><summary>录出来的视频没有声音？</summary><p>先看主界面是否勾选了“系统声音”和“麦克风”；系统声音需要有声音正在播放才有内容。MP4 内有两条音轨（#1 系统声音、#2 麦克风），可在播放器里切换音轨；也可在设置里点“开始检测”确认设备电平是否跳动。</p></details>
     <details><summary>为什么 MP4 有两个音轨？能合成一条吗？</summary><p>双音轨是刻意设计，方便后期分别调节系统声与麦克风。录制时勾选“额外输出混合音频”，会同时生成混合好的 <code>*_mixed.m4a</code>。</p></details>
-    <details><summary>哪些画面录不了？</summary><p>受 DRM 保护的视频、部分游戏的独占全屏画面无法被系统捕获，会黑屏或录制失败（Windows 图形捕获机制限制，本工具不做绕过）；最小化的窗口需先还原才能录制。</p></details>
+    <details><summary>哪些画面录不了？</summary><p>受 DRM 保护的视频无法被系统捕获；最小化的窗口需先还原。录游戏请使用<b>“无边框窗口 / 窗口化全屏”</b>：独占全屏下 Windows 抓不到游戏画面，系统声也常录不到。程序检测到画面长时间不更新会自动暂停计时并提示，系统声几乎为空时录完会提醒。</p></details>
     <details><summary>软件会联网或上传文件吗？</summary><p>不会。除在设置里主动点击“检查更新”访问 GitHub API 外，程序不发起网络请求；录制文件只保存在本地。</p></details>
     <details><summary>支持 macOS / Linux 吗？</summary><p>暂不支持，目前仅面向 Windows 10 1903+ / Windows 11 x64。</p></details>
     <details><summary>如何反馈问题？</summary><p>请在 <a href="https://github.com/ThinkerZero2005/MoliRec/issues" target="_blank" rel="noopener">GitHub Issues</a> 提交，附上系统版本、操作步骤与现象。</p></details>

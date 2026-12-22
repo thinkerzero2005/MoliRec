@@ -260,6 +260,7 @@ public sealed class FloatingBarWindow : Window
     public event Action? MuteClicked;
 
     private readonly TextBlock _timer;
+    private readonly TextBlock _noticeText;
     private readonly TextBlock _sysLabel, _micLabel, _muteText, _pauseText, _stopText;
     private readonly Border _sysFill, _micFill, _mutePill, _pausePill, _stopPill, _dot;
     private readonly Border _root;
@@ -279,6 +280,15 @@ public sealed class FloatingBarWindow : Window
 
         _dot = new Border { Width = 10, Height = 10, CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE5, 0x48, 0x4D)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
         _timer = new TextBlock { Text = "00:00", Foreground = Brushes.White, FontFamily = new FontFamily("Consolas, Segoe UI"), FontWeight = FontWeights.SemiBold, FontSize = 17, VerticalAlignment = VerticalAlignment.Center, MinWidth = 58, Margin = new Thickness(0, 0, 8, 0) };
+        _noticeText = new TextBlock
+        {
+            Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF2, 0xB1, 0x3C)),
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0),
+            Visibility = Visibility.Collapsed,
+        };
 
         // 双电平（B4）
         Border MakeMeter(out Border fill, out TextBlock label, string text)
@@ -328,6 +338,7 @@ public sealed class FloatingBarWindow : Window
         var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         row.Children.Add(_dot);
         row.Children.Add(_timer);
+        row.Children.Add(_noticeText);
         row.Children.Add(sysMeter);
         row.Children.Add(micMeter);
         row.Children.Add(_mutePill);
@@ -396,5 +407,19 @@ public sealed class FloatingBarWindow : Window
     {
         _muteText.Text = muted ? Loc.S("已静音", "Muted") : Loc.S("麦克风", "Mic");
         _mutePill.Background = new SolidColorBrush(muted ? System.Windows.Media.Color.FromRgb(0xB9, 0x4A, 0x3C) : System.Windows.Media.Color.FromRgb(0x33, 0x3D, 0x3C));
+    }
+
+    /// <summary>悬浮条上的临时状态文字（例如采集断流已自动暂停）；传 null/空隐藏。</summary>
+    public void SetNotice(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            _noticeText.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            if (_noticeText.Text != text) _noticeText.Text = text;
+            _noticeText.Visibility = Visibility.Visible;
+        }
     }
 }
