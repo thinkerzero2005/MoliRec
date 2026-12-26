@@ -24,6 +24,7 @@ public partial class MainWindow : Window
     private bool _countingDown;
     private CancellationTokenSource? _countdownCts;
     private volatile bool _stopping;
+    private TaskCompletionSource? _saveDone;
     private bool _exiting;
     private string? _lastSaved;
     private string? _lastMixed;
@@ -501,51 +502,95 @@ public partial class MainWindow : Window
         btnStart.Content = Loc.S("正在保存…", "Saving…");
         btnStart.IsEnabled = false;
         btnPause.Visibility = Visibility.Collapsed;
+        tbStatus.Text = Loc.S("正在保存录制文件…", "Saving recording…");
 
+        // 长录像（几十分钟、几十 GB 的临时文件）合并音视频本身就可能花 1~2 分钟，
+        // 因此不能再用固定的 45 秒超时打断保存；各内部清理步骤已有独立超时兜底，这里只做分钟级极端兜底。
+        var startedAt = DateTime.UtcNow;
+        string stage = Loc.S("正在整理录制文件…", "Finalizing recording…");
+        _saveDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         RecordingResult res;
-        try { res = await session.StopAsync(); }
-        catch (Exception ex) { res = new RecordingResult { Success = false, Error = ex.Message }; }
-        finally { session.Dispose(); }
-
-        Tray?.SetState(false, false);
-        btnStart.IsEnabled = true;
-        btnStart.Content = Loc.S("开始录制", "Start recording");
-        ShowMain();
-
-        if (res.Success && !string.IsNullOrEmpty(res.FinalPath))
+        try
         {
-            HistoryService.Add(new HistoryEntry
+            var stopTask = session.StopAsync(s => { stage = s; });
+            while (true)
             {
-                Path = res.FinalPath!,
-                CreatedAt = DateTime.Now,
-                DurationSeconds = res.DurationSeconds,
-                SizeBytes = res.SizeBytes,
-                Kind = "video",
-                MixedAudioPath = res.MixedAudioPath,
-            });
-            _lastSaved = res.FinalPath;
-            _lastMixed = res.MixedAudioPath;
-            var sub = $"{MediaTools.FormatDuration(res.DurationSeconds)} · {MediaTools.FormatSize(res.SizeBytes)} · {res.Width}×{res.Height}" +
-                      (res.MixedAudioPath != null ? Loc.S(" · 混合音频：", " · mixed audio: ") + Path.GetFileName(res.MixedAudioPath) : "");
-            ShowSavedPanel(Loc.S("录制已保存", "Recording saved"), res.FinalPath!, sub);
-            tbStatus.Text = "";
-            Tray?.ShowBalloon(Loc.S("茉莉录屏", "MoliRec"), Loc.S("录制已保存：", "Saved: ") + Path.GetFileName(res.FinalPath));
-            if (!string.IsNullOrEmpty(res.Warning))
-            {
-                tbStatus.Text = res.Warning!;
-                Tray?.ShowBalloon(Loc.S("茉莉录屏", "MoliRec"), res.Warning!);
+                var done = await Task.WhenAny(stopTask, Task.Delay(1000));
+                if (done == stopTask)
+                {
+                    res = await stopTask;
+                    break;
+                }
+                var elapsed = (DateTime.UtcNow - startedAt).TotalSeconds;
+                if (elapsed > 1800) // 30 分钟极端兜底
+                {
+                    res = new RecordingResult
+                    {
+                        Success = false,
+                        Error = Loc.S("保存超时（超过 30 分钟未完成）。临时文件已保留，下次启动会自动恢复。",
+                                      "Saving timed out (>30 min). The temp files were kept and will be recovered on next launch."),
+                    };
+                    break;
+                }
+                tbStatus.Text = $"{stage}（{elapsed:0}s）";
             }
-            if (S.AutoOpenFolder) OpenFolderSelect(res.FinalPath!);
         }
-        else
+        catch (Exception ex)
         {
-            panelSaved.Visibility = Visibility.Collapsed;
-            panelHint.Visibility = Visibility.Visible;
-            tbStatus.Text = Loc.S("保存失败：", "Save failed: ") + (res.Error ?? "");
-            MessageBox.Show(this, Loc.S("保存失败：", "Save failed: ") + (res.Error ?? ""), Loc.S("茉莉录屏", "MoliRec"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            res = new RecordingResult { Success = false, Error = ex.Message };
         }
-        UpdateHint();
-        _stopping = false;
+        finally
+        {
+            // 释放也可能涉及驱动调用，放后台并限时，避免界面再次卡死
+            try { await Task.WhenAny(Task.Run(session.Dispose), Task.Delay(5000)); } catch { }
+        }
+
+        try
+        {
+            Tray?.SetState(false, false);
+            btnStart.IsEnabled = true;
+            btnStart.Content = Loc.S("开始录制", "Start recording");
+            ShowMain();
+
+            if (res.Success && !string.IsNullOrEmpty(res.FinalPath))
+            {
+                HistoryService.Add(new HistoryEntry
+                {
+                    Path = res.FinalPath!,
+                    CreatedAt = DateTime.Now,
+                    DurationSeconds = res.DurationSeconds,
+                    SizeBytes = res.SizeBytes,
+                    Kind = "video",
+                    MixedAudioPath = res.MixedAudioPath,
+                });
+                _lastSaved = res.FinalPath;
+                _lastMixed = res.MixedAudioPath;
+                var sub = $"{MediaTools.FormatDuration(res.DurationSeconds)} · {MediaTools.FormatSize(res.SizeBytes)} · {res.Width}×{res.Height}" +
+                          (res.MixedAudioPath != null ? Loc.S(" · 混合音频：", " · mixed audio: ") + Path.GetFileName(res.MixedAudioPath) : "");
+                ShowSavedPanel(Loc.S("录制已保存", "Recording saved"), res.FinalPath!, sub);
+                tbStatus.Text = "";
+                Tray?.ShowBalloon(Loc.S("茉莉录屏", "MoliRec"), Loc.S("录制已保存：", "Saved: ") + Path.GetFileName(res.FinalPath));
+                if (!string.IsNullOrEmpty(res.Warning))
+                {
+                    tbStatus.Text = res.Warning!;
+                    Tray?.ShowBalloon(Loc.S("茉莉录屏", "MoliRec"), res.Warning!);
+                }
+                if (S.AutoOpenFolder) OpenFolderSelect(res.FinalPath!);
+            }
+            else
+            {
+                panelSaved.Visibility = Visibility.Collapsed;
+                panelHint.Visibility = Visibility.Visible;
+                tbStatus.Text = Loc.S("保存失败：", "Save failed: ") + (res.Error ?? "");
+                MessageBox.Show(this, Loc.S("保存失败：", "Save failed: ") + (res.Error ?? ""), Loc.S("茉莉录屏", "MoliRec"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            UpdateHint();
+        }
+        finally
+        {
+            _stopping = false;
+            _saveDone?.TrySetResult();
+        }
     }
 
     private void ShowSavedPanel(string title, string path, string sub)
@@ -726,6 +771,14 @@ public partial class MainWindow : Window
         _exiting = true;
         _uiTimer.Stop();
         try { if (_session != null) await StopRecordingAsync(); } catch { }
+        // 正在保存/合并大文件时用户点了退出：等保存完成（最多 5 分钟），避免把保存到一半的任务打断
+        try
+        {
+            var saving = _saveDone;
+            if (saving != null && !saving.Task.IsCompleted)
+                await Task.WhenAny(saving.Task, Task.Delay(TimeSpan.FromMinutes(5)));
+        }
+        catch { }
         try { _countdownCts?.Cancel(); } catch { }
         CloseCamera();
         CloseMagnifier();

@@ -34,7 +34,7 @@ public sealed class RecordingSession : IDisposable
 {
     private readonly AppSettings _settings;
     private readonly RecordingRequest _req;
-    private WgcCapturer? _capturer;
+    private IFrameCapturer? _capturer;
     private RecordingAudioEngine? _audio;
     private Process? _ffmpeg;
     private Stream? _stdin;
@@ -48,6 +48,9 @@ public sealed class RecordingSession : IDisposable
     private double _pausedAccumMs;
     private double _pauseStartMs;
     private long _framesWritten;
+    private long _vDiagCount, _vAgeSumUs, _vAgeMaxUs, _vPtsLagMinUs = long.MaxValue, _vPtsLagMaxUs = long.MinValue;
+    private long _vLoopOriginTick;
+    private const double VDiagMin = 0.0;
 
     // 采集断流时的“自动暂停”：画面长时间没有新帧（典型：独占全屏游戏抓不到画面）时，
     // 不再把旧帧当新帧继续推进时间轴，而是把音画两条时间线的推进一起冻结，等新帧到来再继续，
@@ -57,6 +60,39 @@ public sealed class RecordingSession : IDisposable
     private double _autoPauseAccumMs;
     private double _autoPauseStartMs;
     private volatile string? _notice;
+    private readonly object _diagLock = new();
+
+    /// <summary>把关键事件写入临时目录的 session.log，便于排查录制/结束阶段的异常（失败静默）。</summary>
+    private void Diag(string msg)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(TempDir)) return;
+            lock (_diagLock)
+            {
+                var path = Path.Combine(TempDir, "session.log");
+                if (File.Exists(path) && new FileInfo(path).Length > 2 * 1024 * 1024) return;
+                File.AppendAllText(path, $"{DateTime.Now:HH:mm:ss.fff} {msg}\r\n", Encoding.UTF8);
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>在限定时间内执行清理动作；超时仅记录，绝不无限阻塞停止流程。</summary>
+    private void RunBounded(string name, Action action, int timeoutMs)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            var t = Task.Run(action);
+            if (!t.Wait(timeoutMs)) Diag($"{name} timeout after {timeoutMs}ms");
+            else Diag($"{name} ok {sw.ElapsedMilliseconds}ms");
+        }
+        catch (Exception ex)
+        {
+            Diag($"{name} error: {ex.GetBaseException().Message}");
+        }
+    }
 
     public bool IsCaptureStalled => _autoPaused;
 
@@ -77,6 +113,8 @@ public sealed class RecordingSession : IDisposable
     public int Fps { get; private set; }
     public bool IsRunning => _running;
     public bool IsPaused => _paused;
+    public string CaptureBackendUsed { get; private set; } = "wgc";
+    public string? CaptureFallbackNote { get; private set; }
     public bool HasSystemAudio { get; private set; }
     public bool HasMicAudio { get; private set; }
     public bool MicMuted { get; private set; }
@@ -133,9 +171,38 @@ public sealed class RecordingSession : IDisposable
 
         try
         {
-            _capturer = new WgcCapturer();
-            _capturer.Start(_req.Monitor, _req.Mode == ScopeMode.Window ? _req.WindowHwnd : IntPtr.Zero,
-                _req.Mode == ScopeMode.Region ? _req.Region : null, _settings.RecordCursor);
+            IFrameCapturer capturer;
+            bool wantDxgi = string.Equals(_settings.CaptureBackend, "dxgi", StringComparison.OrdinalIgnoreCase) && _req.Mode != ScopeMode.Window;
+            DxgiDupCapturer? dx = null;
+            if (wantDxgi)
+            {
+                try
+                {
+                    DxgiDupCapturer.Diag = Diag;
+                    dx = new DxgiDupCapturer();
+                    dx.Start(_req.Monitor, IntPtr.Zero, _req.Mode == ScopeMode.Region ? _req.Region : null, _settings.RecordCursor);
+                }
+                catch (Exception dxEx)
+                {
+                    CaptureFallbackNote = dxEx.Message;
+                    try { dx?.Dispose(); } catch { }
+                    dx = null; // 兼容模式不可用（旋转屏/驱动/远程会话等）时自动回退到标准捕获
+                }
+            }
+            if (dx != null)
+            {
+                capturer = dx;
+                CaptureBackendUsed = "dxgi";
+            }
+            else
+            {
+                var wgc = new WgcCapturer();
+                wgc.Start(_req.Monitor, _req.Mode == ScopeMode.Window ? _req.WindowHwnd : IntPtr.Zero,
+                    _req.Mode == ScopeMode.Region ? _req.Region : null, _settings.RecordCursor);
+                capturer = wgc;
+                CaptureBackendUsed = "wgc";
+            }
+            _capturer = capturer;
             Width = _capturer.OutputWidth;
             Height = _capturer.OutputHeight;
 
@@ -171,11 +238,15 @@ public sealed class RecordingSession : IDisposable
             };
             File.WriteAllText(Path.Combine(TempDir, "session.json"), JsonSerializer.Serialize(meta, SettingsService.JsonOpts));
 
+            PcmTrack.OriginTick = Stopwatch.GetTimestamp();
+            PcmTrack.Diag = Diag;
             _audio.Start();
             _clock.Start();
             _running = true;
             _writer = new Thread(WriterLoop) { IsBackground = true, Name = "MoliRec-Writer" };
             _writer.Start();
+            Diag($"start backend={CaptureBackendUsed} {Width}x{Height}@{Fps} nvenc={MediaTools.NvencAvailable} sys={HasSystemAudio} mic={HasMicAudio}" +
+                 (CaptureFallbackNote != null ? " dxgiFallback=" + CaptureFallbackNote : ""));
         }
         catch
         {
@@ -203,6 +274,7 @@ public sealed class RecordingSession : IDisposable
         _audio?.SetPaused(_paused || _autoPaused);
         _notice = Loc.S("画面超过 0.8 秒未更新，已自动暂停计时（若是全屏游戏，请改用「无边框窗口」）",
                         "Screen hasn't updated for 0.8s; timing paused (use Borderless Window for fullscreen games)");
+        Diag("auto-pause: no new frames for 0.8s while foreground looks exclusive-fullscreen");
     }
 
     private void ExitAutoPause()
@@ -211,6 +283,7 @@ public sealed class RecordingSession : IDisposable
         _autoPauseAccumMs += _clock.Elapsed.TotalMilliseconds - _autoPauseStartMs;
         _autoPaused = false;
         _audio?.SetPaused(_paused || _autoPaused);
+        Diag("auto-pause ended");
     }
 
     private void WriterLoop()
@@ -219,7 +292,10 @@ public sealed class RecordingSession : IDisposable
         var frame = new byte[frameBytes];
         bool haveFrame = false;
         double intervalTicks = Stopwatch.Frequency / (double)Fps;
-        long next = Stopwatch.GetTimestamp();
+        // 视频时间轴(帧号/Fps)必须与音频 WAV 样本位置锚定在同一个原点 OriginTick，
+        // 否则写出线程启动晚了几十毫秒会让整段视频比声音晚同样多。
+        long next = PcmTrack.OriginTick > 0 ? PcmTrack.OriginTick : Stopwatch.GetTimestamp();
+        _vLoopOriginTick = next;
         long lastNewFrame = next;
         long lastStallCheck = 0;
         try
@@ -236,7 +312,7 @@ public sealed class RecordingSession : IDisposable
                 if (_autoPaused)
                 {
                     // 断流自动暂停中：只等新帧，不写帧、不推进时间轴
-                    if (_capturer!.TryGrabFrame(frame))
+                    if (_capturer!.TryGrabFrame(ref frame))
                     {
                         haveFrame = true;
                         lastNewFrame = Stopwatch.GetTimestamp();
@@ -258,7 +334,7 @@ public sealed class RecordingSession : IDisposable
                 }
                 if (waitMs > 0) Thread.SpinWait(150);
 
-                bool got = _capturer!.TryGrabFrame(frame);
+                bool got = _capturer!.TryGrabFrame(ref frame);
                 if (got)
                 {
                     haveFrame = true;
@@ -286,15 +362,58 @@ public sealed class RecordingSession : IDisposable
                     _stdin!.Write(frame, 0, frameBytes);
                     Interlocked.Increment(ref _framesWritten);
                 }
+                // 诊断：所写帧的画面采集时刻距现在多久，以及视频时间轴(帧号/Fps)相对真实经过时间是否漂移
+                try
+                {
+                    long nowT = Stopwatch.GetTimestamp();
+                    double us = 1000000.0 / Stopwatch.Frequency;
+                    long pub = DxgiDupCapturer.LastPublishTick;
+                    if (got && pub > 0)
+                    {
+                        long ageUs = (long)((nowT - pub) * us);
+                        if (ageUs < 0) ageUs = 0;
+                        _vAgeSumUs += ageUs; if (ageUs > _vAgeMaxUs) _vAgeMaxUs = ageUs; _vDiagCount++;
+                    }
+                    double ptsMs = Interlocked.Read(ref _framesWritten) * 1000.0 / Fps;
+                    double wallMs = (nowT - _vLoopOriginTick) / (double)Stopwatch.Frequency * 1000.0;
+                    long lagUs = (long)((ptsMs - wallMs) * 1000.0);
+                    if (lagUs < _vPtsLagMinUs) _vPtsLagMinUs = lagUs;
+                    if (lagUs > _vPtsLagMaxUs) _vPtsLagMaxUs = lagUs;
+                }
+                catch { }
                 next += (long)intervalTicks;
                 long after = Stopwatch.GetTimestamp();
-                if (after - next > (long)(intervalTicks * 3)) next = after;
+                // 写管道/编码偶发阻塞时，不能“跳过后面的时间槽”（那会让视频时长比真实时间短，声音正常 → 越录越不同步）。
+                // 若已落后一个以上的节拍，用刚写出的这一帧补占缺失的时间槽（重复帧编码很便宜，画面短暂停顿但时间轴与音频一致）。
+                if (haveFrame)
+                {
+                    // 只要落后（编码/磁盘偶发阻塞），就用重复帧补占错过的时间槽直到追平；
+                    // 绝不把时间轴向前跳过，否则视频流时长会短于真实时间，和音频越来越不同步。
+                    int guard = 0;
+                    while (_running && !_paused && !_autoPaused && next <= after && guard < 600)
+                    {
+                        // 补占时间槽时也取一次最新画面，避免用同一张旧帧连续撑满多达 600 个槽位（10 秒@60fps），
+                        // 否则一旦编码/管道出现短暂停顿，视频画面会被冻结很久而声音继续走 → 声音领先画面。
+                        _capturer!.TryGrabFrame(ref frame);
+                        _stdin!.Write(frame, 0, frameBytes);
+                        Interlocked.Increment(ref _framesWritten);
+                        next += (long)intervalTicks;
+                        guard++;
+                        after = Stopwatch.GetTimestamp();
+                    }
+                    if (next < after) next = after; // 极端情况（超过 600 帧积压）才放弃追赶
+                }
+                else
+                {
+                    if (after - next > (long)(intervalTicks * 20)) next = after;
+                }
             }
         }
         catch (Exception ex)
         {
             _lastError = "video pipe: " + ex.Message;
             _running = false;
+            Diag("writer error: " + ex.Message + $" frames={Interlocked.Read(ref _framesWritten)}");
         }
     }
 
@@ -321,33 +440,70 @@ public sealed class RecordingSession : IDisposable
         _audio?.SetMicMuted(muted);
     }
 
-    public async Task<RecordingResult> StopAsync()
+    public Task<RecordingResult> StopAsync(Action<string>? onStage = null)
+    {
+        // 整个停止/收尾流程都放到后台线程执行：即使某个采集/音频组件在驱动里卡住，
+        // 也只是后台等待超时，不会冻结 UI 线程（之前全屏游戏 + 兼容模式停止时界面变白卡死）。
+        return Task.Run(() => StopCoreAsync(onStage));
+    }
+
+    private async Task<RecordingResult> StopCoreAsync(Action<string>? onStage = null)
     {
         var result = new RecordingResult { Fps = Fps };
+        Diag("stop begin");
+        try { onStage?.Invoke(Loc.S("正在结束录制并整理临时文件…", "Finishing capture and preparing files…")); } catch { }
         _running = false;
         if (_autoPaused) ExitAutoPause();
         _paused = false;
+
+        var sw = Stopwatch.StartNew();
         try { _writer?.Join(2500); } catch { }
+        bool writerAlive = false;
+        try { writerAlive = _writer != null && _writer.IsAlive; } catch { }
+        Diag($"writer join {sw.ElapsedMilliseconds}ms alive={writerAlive}");
+        Diag($"dxgi frame age: presentAvg={DxgiDupCapturer.PresentAgeAvgMs:F1}ms presentMax={DxgiDupCapturer.PresentAgeMaxMs:F1}ms procAvg={DxgiDupCapturer.ProcAvgMs:F1}ms procMax={DxgiDupCapturer.ProcMaxMs:F1}ms");
+        Diag($"video diag: written={Interlocked.Read(ref _framesWritten)} ageAvg={(_vDiagCount > 0 ? _vAgeSumUs / 1000.0 / _vDiagCount : -1):F1}ms ageMax={_vAgeMaxUs / 1000.0:F1}ms ptsLagMin={_vPtsLagMinUs / 1000.0:F1}ms ptsLagMax={_vPtsLagMaxUs / 1000.0:F1}ms");
         _clock.Stop();
 
         long frames = Interlocked.Read(ref _framesWritten);
         double activeSeconds = frames > 0 ? frames / (double)Fps : Elapsed.TotalSeconds;
 
-        // 关闭 ffmpeg 输入，等它写完分片文件
-        try { _stdin?.Flush(); } catch { }
-        try { _stdin?.Close(); } catch { }
+        // 关闭 ffmpeg 输入，等它写完分片文件（关闭管道同时能让卡在 Write 的写出线程退出）
+        // 关闭管道也可能在极端驱动/管道阻塞时卡住，因此同样限时，超时则直接结束 ffmpeg。
+        bool stdinClosed = false;
+        try
+        {
+            var closeTask = Task.Run(() =>
+            {
+                try { _stdin?.Flush(); } catch { }
+                try { _stdin?.Close(); } catch { }
+                try { _stdin?.Dispose(); } catch { }
+            });
+            stdinClosed = closeTask.Wait(1500);
+            if (!stdinClosed) Diag("stdin close timeout");
+        }
+        catch { }
         try
         {
             if (_ffmpeg != null && !_ffmpeg.HasExited)
             {
-                var done = await Task.Run(() => _ffmpeg.WaitForExit(12000));
-                if (!done) { try { _ffmpeg.Kill(true); } catch { } _ffmpeg.WaitForExit(3000); }
+                if (!stdinClosed) { try { _ffmpeg.Kill(true); } catch { } }
+                var done = await Task.Run(() => _ffmpeg.WaitForExit(12000)).ConfigureAwait(false);
+                if (!done)
+                {
+                    Diag("ffmpeg exit timeout, killing");
+                    try { _ffmpeg.Kill(true); } catch { }
+                    try { _ffmpeg.WaitForExit(3000); } catch { }
+                }
+                else Diag("ffmpeg exited " + _ffmpeg.ExitCode);
             }
         }
-        catch { }
+        catch (Exception ex) { Diag("ffmpeg wait error: " + ex.Message); }
 
-        try { _audio?.Stop(TimeSpan.FromSeconds(activeSeconds)); } catch { }
+        RunBounded("audio.Stop", () => _audio?.Stop(TimeSpan.FromSeconds(activeSeconds)), 5000);
+
         // 收尾前检查系统声轨是否几乎没采到数据（独占全屏/独占音频时 WASAPI 环回会拿不到游戏声音）
+        string? warning = null;
         try
         {
             if (_settings.SystemAudioEnabled && HasSystemAudio)
@@ -355,20 +511,28 @@ public sealed class RecordingSession : IDisposable
                 var sysTrack = _audio?.System?.Track;
                 if (sysTrack != null && sysTrack.Rms < 0.0015)
                 {
-                    result.Warning = Loc.S(
+                    warning = Loc.S(
                         "本次几乎没有录到系统声音：若游戏或播放器使用「独占全屏」或「独占音频」，系统声音不会被采集；建议改用「无边框窗口」并确认游戏输出到默认播放设备。",
                         "Almost no system audio was captured. If the game/player uses exclusive fullscreen or exclusive audio, switch to Borderless Window and keep audio on the default output device.");
                 }
             }
         }
         catch { }
-        // 必须在 mux 之前关闭 WAV（回写文件头中的真实长度），否则 ffmpeg 读到的头仍是 0
-        try { _audio?.Dispose(); } catch { }
-        try { _capturer?.Dispose(); } catch { }
-        _capturer = null;
 
-        bool hasSys = HasSystemAudio && File.Exists(Path.Combine(TempDir, "sys.wav"));
-        bool hasMic = HasMicAudio && File.Exists(Path.Combine(TempDir, "mic.wav"));
+        // 必须在 mux 之前关闭 WAV（回写文件头中的真实长度），否则 ffmpeg 读到的头仍是 0
+        RunBounded("audio.Dispose", () => _audio?.Dispose(), 4000);
+        RunBounded("capturer.Dispose", () => _capturer?.Dispose(), 3000);
+        _capturer = null;
+        Diag($"cleanup done total={sw.ElapsedMilliseconds}ms");
+
+        // 兜底修复 WAV 头（若 audio.Dispose 超时未能回写）
+        var sysWav = Path.Combine(TempDir, "sys.wav");
+        var micWav = Path.Combine(TempDir, "mic.wav");
+        try { if (File.Exists(sysWav)) MediaTools.PatchWavHeader(sysWav); } catch { }
+        try { if (File.Exists(micWav)) MediaTools.PatchWavHeader(micWav); } catch { }
+
+        bool hasSys = HasSystemAudio && File.Exists(sysWav) && new FileInfo(sysWav).Length > 44;
+        bool hasMic = HasMicAudio && File.Exists(micWav) && new FileInfo(micWav).Length > 44;
         string? err = _lastError ?? VideoError();
 
         if (frames == 0 || err != null && !File.Exists(VideoTempPath))
@@ -376,18 +540,55 @@ public sealed class RecordingSession : IDisposable
             result.Success = false;
             result.Error = err ?? Loc.S("没有采集到任何画面。", "No frames were captured.");
             CleanupTemp(keep: false);
-            try { _audio?.Dispose(); } catch { }
             return result;
         }
 
+        // 安全网：如果录到一半画面写入停滞导致音频明显长于视频轨，按有效视频时长限制输出，
+        // 生成音画等长的可播放文件（而不是 0.9 秒画面配 44 秒声音的错位文件）。
+        double videoSeconds = frames / (double)Fps;
+        double? maxDuration = null;
+        try
+        {
+            double audioSeconds = 0;
+            foreach (var w in new[] { sysWav, micWav })
+            {
+                if (File.Exists(w) && new FileInfo(w).Length > 44)
+                    audioSeconds = Math.Max(audioSeconds, (new FileInfo(w).Length - 44) / 192000.0);
+            }
+            if (videoSeconds > 0.2 && audioSeconds > videoSeconds + 0.75)
+            {
+                maxDuration = videoSeconds;
+                Diag($"audio {audioSeconds:F2}s > video {videoSeconds:F2}s, limiting output to video length");
+                var trimNote = Loc.S(
+                    $"录制中途画面未能持续写入，已按有效画面时长（{videoSeconds:0.0} 秒）裁剪音频，避免声画错位。",
+                    $"Video frames stopped early; output was trimmed to the recorded picture length ({videoSeconds:0.0}s) to keep A/V in sync.");
+                warning = string.IsNullOrEmpty(warning) ? trimNote : warning + " " + trimNote;
+            }
+        }
+        catch { }
+        result.Warning = warning;
+
+        double videoGb = 0;
+        try { videoGb = new FileInfo(VideoTempPath).Length / 1073741824.0; } catch { }
+        try
+        {
+            onStage?.Invoke(videoGb >= 0.5
+                ? Loc.S($"正在合并音视频（约 {videoGb:0.0} GB 大文件，通常需要 1~2 分钟，请稍候）…",
+                        $"Muxing audio and video (~{videoGb:0.0} GB; this can take 1-2 minutes)…")
+                : Loc.S("正在合并音视频…", "Muxing audio and video…"));
+        }
+        catch { }
+        var muxSw = Stopwatch.StartNew();
+        Diag($"mux begin video={videoGb:F2}GB dur={videoSeconds:F1}s limit={maxDuration?.ToString("F1") ?? "none"} hasSys={hasSys} hasMic={hasMic} mix={_settings.MixAudioFile}");
         var (ok, muxErr) = await MediaTools.MuxAsync(
             VideoTempPath,
-            hasSys ? Path.Combine(TempDir, "sys.wav") : null,
-            hasMic ? Path.Combine(TempDir, "mic.wav") : null,
+            hasSys ? sysWav : null,
+            hasMic ? micWav : null,
             _settings.MixAudioFile,
             FinalPath,
-            MixPath);
-        try { _audio?.Dispose(); } catch { }
+            MixPath,
+            maxDurationSeconds: maxDuration).ConfigureAwait(false);
+        Diag($"mux ok={ok} in {muxSw.ElapsedMilliseconds}ms err={muxErr}");
 
         if (!ok)
         {
@@ -410,17 +611,33 @@ public sealed class RecordingSession : IDisposable
         result.Success = true;
         result.FinalPath = FinalPath;
         result.MixedAudioPath = mixOut;
-        result.DurationSeconds = Math.Round(activeSeconds, 2);
+        result.DurationSeconds = Math.Round(Math.Min(videoSeconds, maxDuration ?? videoSeconds), 2);
         result.SizeBytes = new FileInfo(FinalPath).Length;
         result.Width = Width; result.Height = Height; result.Frames = (int)frames;
+        Diag($"stop complete total={sw.ElapsedMilliseconds}ms");
         return result;
     }
 
     private void CleanupTemp(bool keep)
     {
+        PersistSessionLog();
         if (keep) return;
         if (Environment.GetEnvironmentVariable("LITEREC_KEEP_TEMP") == "1") return;
         try { if (Directory.Exists(TempDir)) Directory.Delete(TempDir, true); } catch { }
+    }
+
+    /// <summary>把本次会话日志复制到配置目录 logs/last-session.log，临时目录删除后仍可排查问题。</summary>
+    private void PersistSessionLog()
+    {
+        try
+        {
+            var src = Path.Combine(TempDir, "session.log");
+            if (!File.Exists(src)) return;
+            var dir = Path.Combine(AppPaths.ConfigDir, "logs");
+            Directory.CreateDirectory(dir);
+            File.Copy(src, Path.Combine(dir, "last-session.log"), overwrite: true);
+        }
+        catch { }
     }
 
     private string? VideoError()
@@ -441,7 +658,7 @@ public sealed class RecordingSession : IDisposable
     public void Dispose()
     {
         _running = false;
-        try { _writer?.Join(1000); } catch { }
+        try { _writer?.Join(600); } catch { }
         try { _stdin?.Dispose(); } catch { }
         try { if (_ffmpeg is { HasExited: false }) _ffmpeg.Kill(true); } catch { }
         try { _capturer?.Dispose(); } catch { }
@@ -488,7 +705,18 @@ public static class RecoveryService
                     n++;
                 }
 
-                var (ok, err) = await MediaTools.MuxAsync(video, hasSys ? sys : null, hasMic ? mic : null, false, recoveredPath, null);
+                // 画面中途停住过的残留录制：音频可能远长于视频，按有效视频时长裁剪，避免恢复出音画错位文件
+                double? limit = null;
+                try
+                {
+                    double vdur = await MediaTools.ProbeDurationAsync(video);
+                    double adur = 0;
+                    if (hasSys) adur = Math.Max(adur, (new FileInfo(sys).Length - 44) / 192000.0);
+                    if (hasMic) adur = Math.Max(adur, (new FileInfo(mic).Length - 44) / 192000.0);
+                    if (vdur > 0.2 && adur > vdur + 0.75) limit = vdur;
+                }
+                catch { }
+                var (ok, err) = await MediaTools.MuxAsync(video, hasSys ? sys : null, hasMic ? mic : null, false, recoveredPath, null, maxDurationSeconds: limit);
                 log?.Invoke($"recover {dir}: ok={ok} {err}");
                 if (ok)
                 {

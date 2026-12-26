@@ -34,6 +34,8 @@ public class AppSettings
     public string FileNamePrefix { get; set; } = "茉莉录屏";
     public int Fps { get; set; } = 30;
     public string Quality { get; set; } = "high"; // standard | high | ultra
+    /// <summary>帧采集后端：wgc = 标准 Windows.Graphics.Capture；dxgi = 兼容模式（DXGI 桌面复制，部分全屏独占游戏可用，不支持窗口录制/鼠标指针）。</summary>
+    public string CaptureBackend { get; set; } = "wgc";
     public bool RecordCursor { get; set; } = true;
     public int CountdownSeconds { get; set; } = 3;
     public bool SystemAudioEnabled { get; set; } = true;

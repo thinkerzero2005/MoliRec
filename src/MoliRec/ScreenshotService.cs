@@ -53,7 +53,7 @@ public static class ScreenshotService
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < 3000)
             {
-                if (cap.TryGrabFrame(buf)) { frame = buf; break; }
+                if (cap.TryGrabFrame(ref buf)) { frame = buf; break; }
                 Thread.Sleep(12);
             }
         }

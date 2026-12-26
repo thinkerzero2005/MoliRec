@@ -42,6 +42,11 @@
                         </Grid>
                         <Grid Margin="0,0,0,8">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition Width="180"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <TextBlock Tag="采集方式|Capture mode" VerticalAlignment="Center" Foreground="{DynamicResource SubTextBrush}"/>
+                            <ComboBox x:Name="cbCapture" Grid.Column="1"/>
+                        </Grid>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition Width="180"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                             <TextBlock Tag="开始前倒计时|Countdown" VerticalAlignment="Center" Foreground="{DynamicResource SubTextBrush}"/>
                             <ComboBox x:Name="cbCountdown" Grid.Column="1"/>
                         </Grid>

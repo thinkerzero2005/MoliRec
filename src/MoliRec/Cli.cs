@@ -59,6 +59,7 @@ public static class CliRunner
                 case "record": return await RecordAsync(args);
                 case "screenshot": return ScreenshotCmd(args);
                 case "recover": return await RecoverCmd();
+                case "proctest": return await ProcTestCmd(args);
                 case "compress": return await CompressCmd(args);
                 case "convert": return await ConvertCmd(args);
                 case "version":
@@ -99,6 +100,7 @@ public static class CliRunner
 
         if (Get(args, "--fps") is { } fpsStr && int.TryParse(fpsStr, out var fps)) s.Fps = fps == 60 ? 60 : 30;
         if (Get(args, "--quality") is { } q) s.Quality = q;
+        if (Get(args, "--capture") is { } capBackend) s.CaptureBackend = capBackend;
         s.RecordCursor = !Has(args, "--no-cursor");
         s.SystemAudioEnabled = !Has(args, "--no-system");
         s.MicrophoneEnabled = !Has(args, "--no-mic");
@@ -141,7 +143,7 @@ public static class CliRunner
         Log($"starting record mode={req.Mode} fps={s.Fps} quality={s.Quality} sys={s.SystemAudioEnabled} mic={s.MicrophoneEnabled} mix={s.MixAudioFile}");
         using var session = new RecordingSession(s, req);
         session.Start();
-        Log($"capture started {session.Width}x{session.Height} -> {session.FinalPath}");
+        Log($"capture started {session.Width}x{session.Height} via {session.CaptureBackendUsed}" + (session.CaptureFallbackNote != null ? " (dxgi fallback: " + session.CaptureFallbackNote + ")" : "") + $" -> {session.FinalPath}");
 
         if (duration > 0)
         {
@@ -179,6 +181,7 @@ public static class CliRunner
         }
 
         var res = await session.StopAsync();
+        if (!string.IsNullOrEmpty(session.ErrorMessage)) Log("writer/error: " + session.ErrorMessage);
         if (res.Success)
         {
             HistoryService.Add(new HistoryEntry
@@ -220,6 +223,32 @@ public static class CliRunner
             if (!string.IsNullOrEmpty(n)) Log("notice: " + n + (session.IsCaptureStalled ? " [capture stalled]" : ""));
             var remain = end - DateTime.UtcNow;
             await Task.Delay(remain < TimeSpan.FromMilliseconds(100) ? (remain > TimeSpan.Zero ? remain : TimeSpan.Zero) : TimeSpan.FromMilliseconds(100), ct);
+        }
+    }
+
+    private static async Task<int> ProcTestCmd(string[] args)
+    {
+        int pid = int.TryParse(Get(args, "--pid", "0"), out var p) ? p : 0;
+        double dur = double.TryParse(Get(args, "--duration", "8"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 8;
+        string outPath = Get(args, "--out", "") ?? "";
+        if (pid <= 0 || string.IsNullOrWhiteSpace(outPath)) { Log("proctest requires --pid and --out"); return 2; }
+        var fmt = NAudio.Wave.WaveFormat.CreateIeeeFloatWaveFormat(48000, 2);
+        var track = new PcmTrack(outPath, fmt);
+        try
+        {
+            var pl = ProcessLoopbackAudio.TryStart(pid, track, null, out string err);
+            if (pl == null) { Log("proctest start failed: " + err); return 2; }
+            await Task.Delay((int)(Math.Max(0.5, dur) * 1000));
+            pl.Dispose();
+            track.Close();
+            Log($"proctest done pid={pid} dur={dur} rms={track.Rms:F5} frames={track.Frames}");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Log("proctest error: " + ex.Message);
+            try { track.Close(); } catch { }
+            return 1;
         }
     }
 

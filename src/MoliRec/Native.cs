@@ -187,8 +187,12 @@ public static class Native
     /// 判断前台是否像“全屏游戏/独占全屏应用”：窗口不是最大化普通窗口、没有标题栏、覆盖所在显示器 ≥95%，
     /// 且进程不在演示/浏览器/播放器排除名单里。用于在抓屏断流时决定是否自动暂停音画时间线。
     /// </summary>
-    public static bool IsForegroundExclusiveLike()
+    public static bool IsForegroundExclusiveLike() => IsForegroundExclusiveLike(out _);
+
+    /// <summary>同上，并返回该前台窗口所属进程 PID（非全屏类返回 0）。</summary>
+    public static bool IsForegroundExclusiveLike(out int pid)
     {
+        pid = 0;
         try
         {
             var h = GetForegroundWindow();
@@ -210,13 +214,14 @@ public static class Native
             int mw = mi.rcMonitor.Right - mi.rcMonitor.Left, mh = mi.rcMonitor.Bottom - mi.rcMonitor.Top;
             if (mw <= 0 || mh <= 0) return false;
             if (w < mw * 0.95 || hh < mh * 0.95) return false;
-            GetWindowThreadProcessId(h, out var pid);
-            if (pid == (uint)Environment.ProcessId) return false;
+            GetWindowThreadProcessId(h, out var wpid);
+            if (wpid == (uint)Environment.ProcessId) return false;
             string proc = "";
-            try { proc = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { }
+            try { proc = System.Diagnostics.Process.GetProcessById((int)wpid).ProcessName; } catch { }
             if (proc.Length > 0 && FullscreenNonGameProcs.Contains(proc)) return false;
+            pid = (int)wpid;
             return true;
         }
-        catch { return false; }
+        catch { pid = 0; return false; }
     }
 }

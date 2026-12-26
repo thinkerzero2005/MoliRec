@@ -91,6 +91,16 @@ public sealed class PcmTrack : IDisposable
     private double _rmsAccum;
     private int _rmsFrames;
     public long LastDataTick { get; private set; } = global::System.Diagnostics.Stopwatch.GetTimestamp();
+    // 诊断：音频包到达时刻与样本位置的时间差（wall - 已写音频时长），用于定位音画偏移
+    public static Action<string>? Diag;
+    public static long OriginTick;
+    private long _diagPkts;
+    private double _diagLagSum, _diagLagMax, _diagLagMin;
+    // 起始对齐：WASAPI 环回/采集首包可能带着开始前已缓冲的数据，实测系统声会比真实时间超前 20~40ms、
+    // 麦克风滞后约 20ms，导致成片“声音领先画面/两路声音互相错开”。首包到达时按墙钟对齐一次。
+    private long _captureStartTick;
+    private bool _alignDone;
+    private int _skipOut;
 
     public PcmTrack(string path, WaveFormat inFormat)
     {
@@ -123,6 +133,14 @@ public sealed class PcmTrack : IDisposable
             _pos = 0;
         }
     }
+
+    public NAudio.Wave.WaveFormat InputWaveFormat { get { lock (_sync) return _inFormat; } }
+
+    // 当前输入格式快照（供进程环回兜底采集按同样格式送数据）
+    public bool InputIsFloat { get { lock (_sync) return _isFloat; } }
+    public int InputSampleRate { get { lock (_sync) return _inRate; } }
+    public int InputChannels { get { lock (_sync) return _channels; } }
+    public int InputBits { get { lock (_sync) return _bytesPerSample * 8; } }
 
     private void WriteHeader(long dataLen)
     {
@@ -166,15 +184,47 @@ public sealed class PcmTrack : IDisposable
         }
     }
 
+    /// <summary>采集源真正开始录音的时刻（用于首包音画起始对齐）。</summary>
+    public void MarkCaptureStart()
+    {
+        // 统一用会话的音视频时间轴原点（OriginTick），保证系统声/麦克风/视频三条轨对齐到同一墙钟起点
+        _captureStartTick = OriginTick > 0 ? OriginTick : global::System.Diagnostics.Stopwatch.GetTimestamp();
+        LastDataTick = _captureStartTick; // 避免首个音频包到达前的 200ms 内被补静音计时器抢先补零，干扰首包对齐
+        _alignDone = false;
+        _skipOut = 0;
+    }
+
     public void WriteInput(byte[] buffer, int bytes)
     {
         lock (_sync)
         {
             if (_closed || Paused) return;
-            LastDataTick = global::System.Diagnostics.Stopwatch.GetTimestamp();
+            long arrivalTick = global::System.Diagnostics.Stopwatch.GetTimestamp();
+            LastDataTick = arrivalTick;
             int frameBytes = _channels * _bytesPerSample;
             if (frameBytes <= 0) return;
             int frames = bytes / frameBytes;
+            if (!_alignDone)
+            {
+                _alignDone = true;
+                if (_frames == 0 && _captureStartTick > 0)
+                {
+                    double relWallMs = (arrivalTick - _captureStartTick) * 1000.0 / global::System.Diagnostics.Stopwatch.Frequency;
+                    double expectOutMs = frames / _step / OutRate * 1000.0;
+                    double deltaMs = relWallMs - expectOutMs;
+                    if (deltaMs > 4.0)
+                    {
+                        int pad = Math.Min((int)(deltaMs * OutRate / 1000.0), OutRate);
+                        for (int k = 0; k < pad; k++) EmitFrame(0, 0);
+                        try { Diag?.Invoke($"audio {Path.GetFileName(FilePath)} start-align pad={deltaMs:F0}ms (wall={relWallMs:F0} buf={expectOutMs:F0})"); } catch { }
+                    }
+                    else if (deltaMs < -4.0)
+                    {
+                        _skipOut = Math.Min((int)(-deltaMs * OutRate / 1000.0), OutRate);
+                        try { Diag?.Invoke($"audio {Path.GetFileName(FilePath)} start-align trim={-deltaMs:F0}ms (wall={relWallMs:F0} buf={expectOutMs:F0})"); } catch { }
+                    }
+                }
+            }
             int off = 0;
             for (int i = 0; i < frames; i++)
             {
@@ -206,11 +256,24 @@ public sealed class PcmTrack : IDisposable
                 _prevL = l; _prevR = r;
             }
             FlushOut();
+            _diagPkts++;
+            double freq = global::System.Diagnostics.Stopwatch.Frequency;
+            double wall = (global::System.Diagnostics.Stopwatch.GetTimestamp() - OriginTick) / freq;
+            double pos = _frames / (double)OutRate;
+            double lagMs = (wall - pos) * 1000.0;
+            if (_diagPkts == 1 || _diagPkts == 5 || _diagPkts % 100 == 0)
+            {
+                if (_diagPkts > 1) { _diagLagSum += lagMs; if (lagMs > _diagLagMax) _diagLagMax = lagMs; if (lagMs < _diagLagMin) _diagLagMin = lagMs; }
+                else { _diagLagMin = _diagLagMax = lagMs; _diagLagSum = lagMs; }
+                try { Diag?.Invoke($"audio {Path.GetFileName(FilePath)} pkt={_diagPkts} wall={wall:F3}s pos={pos:F3}s lag={lagMs:F0}ms (min={_diagLagMin:F0} max={_diagLagMax:F0})"); } catch { }
+            }
+            else { _diagLagSum += lagMs; if (lagMs > _diagLagMax) _diagLagMax = lagMs; if (lagMs < _diagLagMin) _diagLagMin = lagMs; }
         }
     }
 
     private void EmitFrame(float l, float r)
     {
+        if (_skipOut > 0) { _skipOut--; return; }
         int frames = 1;
         if (Muted) { l = 0; r = 0; }
         float vol = (float)Volume;
@@ -324,6 +387,7 @@ public sealed class AudioSource : IDisposable
         var cap = _capture!;
         cap.DataAvailable += OnData;
         cap.RecordingStopped += OnStopped;
+        _track.MarkCaptureStart();
         cap.StartRecording();
         LastPacketTick = global::System.Diagnostics.Stopwatch.GetTimestamp();
     }
@@ -435,8 +499,18 @@ public sealed class RecordingAudioEngine : IDisposable
     private long _sysNextTry, _micNextTry;
     private int _sysTries, _micTries;
 
+    // 进程级系统声兜底（独占全屏游戏时常规设备环回可能收不到包）
+    private ProcessLoopbackAudio? _procLoop;
+    private long _procNextTry;
+    private double _procLeaveSecs, _procPrimarySecs, _lastPadTicks;
+    private int _forceProcPid;
+    private NAudio.Wave.WaveFormat? _sysOrigFormat;
+    private bool _sysFormatSwitched;
+
     public float SystemLevel { get; private set; }
     public float MicLevel { get; private set; }
+    public string? ProcessLoopbackLastError { get; private set; }
+    public bool ProcessLoopbackActive => _procLoop != null;
 
     /// <summary>取走并清空一条一次性提示（自动恢复/采集中断等）。</summary>
     public string? TakeNotice()
@@ -471,6 +545,7 @@ public sealed class RecordingAudioEngine : IDisposable
             catch { Mic = null; }
         }
         _padTimer = new System.Threading.Timer(_ => PadTick(), null, 25, 25);
+        int.TryParse(Environment.GetEnvironmentVariable("MOLIREC_FORCE_PROC_LOOPBACK_PID"), out _forceProcPid);
     }
 
     private double ActiveMs()
@@ -510,9 +585,12 @@ public sealed class RecordingAudioEngine : IDisposable
         if (Mic != null) Mic.Track.Muted = muted;
     }
 
+    private int _padBusy;
+
     private void PadTick()
     {
         if (_closed || _paused) return;
+        if (Interlocked.Exchange(ref _padBusy, 1) == 1) return;
         try
         {
             double ms = ActiveMs();
@@ -523,6 +601,8 @@ public sealed class RecordingAudioEngine : IDisposable
             // 采集流出错（设备失效/被独占占用等）时自动重建，避免剩余时间一直补静音
             RecoverIfNeeded(System, true, nowTicks, freq);
             RecoverIfNeeded(Mic, false, nowTicks, freq);
+            // 独占全屏游戏时常规环回收不到游戏声：尝试按前台游戏进程做进程级环回兜底
+            UpdateProcessLoopback(nowTicks, freq);
             // 只有某一路超过 200ms 没有新数据（例如系统静音时回环采集不出包）才补静音，
             // 避免正常的分块到达被误判为“缺数据”而重复补零。
             if (System?.Track != null && (nowTicks - System.Track.LastDataTick) / freq > 0.2) System.Track.PadTo(target);
@@ -531,6 +611,7 @@ public sealed class RecordingAudioEngine : IDisposable
             MicLevel = (Mic != null && !MicMuted) ? Mic.Track.Level : 0;
         }
         catch { }
+        finally { Interlocked.Exchange(ref _padBusy, 0); }
     }
 
     private void RecoverIfNeeded(AudioSource? src, bool isSystem, double nowTicks, double freq)
@@ -554,12 +635,110 @@ public sealed class RecordingAudioEngine : IDisposable
         }
     }
 
+    private void StopProcLoopback()
+    {
+        var pl = _procLoop;
+        _procLoop = null;
+        _procLeaveSecs = 0; _procPrimarySecs = 0;
+        try { pl?.Dispose(); } catch { }
+        // 进程环回要求固定 44.1k/16bit/2ch 输入格式；关闭兜底后把共享 WAV 的输入格式还原为设备环回的格式
+        if (_sysFormatSwitched && System != null && _sysOrigFormat != null)
+        {
+            try { System.Track.ResetInputFormat(_sysOrigFormat); } catch { }
+        }
+        _sysFormatSwitched = false;
+    }
+
+    private bool ProcGatePrimaryRecent(double nowTicks, double freq)
+    {
+        // 标准设备环回最近 0.35s 内有新数据：说明它已能拿到声音，进程环回这一块跳过，避免同一路声音写两遍
+        return System != null && (nowTicks - System.LastPacketTick) / freq < 0.35;
+    }
+
+    private static bool ProcAlive(int pid)
+    {
+        try { using var p = global::System.Diagnostics.Process.GetProcessById(pid); return !p.HasExited; }
+        catch { return false; }
+    }
+
+    private void UpdateProcessLoopback(double nowTicks, double freq)
+    {
+        if (!SystemEnabled || System == null) return;
+        double dt = _lastPadTicks > 0 ? (nowTicks - _lastPadTicks) / freq : 0.025;
+        if (dt < 0 || dt > 1) dt = 0.025;
+        _lastPadTicks = nowTicks;
+
+        var cur = _procLoop;
+        if (cur != null)
+        {
+            bool alive = cur.IsRunning && ProcAlive(cur.TargetPid);
+            if (!alive) { StopProcLoopback(); return; }
+
+            if (_forceProcPid > 0) return; // 测试强制模式：保持到停止
+
+            double primarySilentSecs = (nowTicks - System.LastPacketTick) / freq;
+            bool fgFull = Native.IsForegroundExclusiveLike(out int fgPid);
+            if (!fgFull || fgPid != cur.TargetPid)
+            {
+                _procLeaveSecs += dt;
+                if (_procLeaveSecs > 2.5) { StopProcLoopback(); return; }
+            }
+            else
+            {
+                _procLeaveSecs = 0;
+            }
+            // 标准环回持续有数据、且进程环回从未成功送出数据 → 说明标准环回本来就够用，关掉兜底
+            if (primarySilentSecs < 0.35 && !cur.HasDeliveredAny)
+            {
+                _procPrimarySecs += dt;
+                if (_procPrimarySecs > 1.5) { StopProcLoopback(); return; }
+            }
+            else
+            {
+                _procPrimarySecs = 0;
+            }
+            return;
+        }
+
+        int want;
+        if (_forceProcPid > 0)
+        {
+            want = _forceProcPid;
+        }
+        else
+        {
+            if (!Native.IsForegroundExclusiveLike(out int fgPid)) return;
+            double silentSecs = (nowTicks - System.LastPacketTick) / freq;
+            if (silentSecs < 1.2) return; // 标准环回有数据，先不动
+            want = fgPid;
+        }
+        if (want <= 0 || nowTicks < _procNextTry) return;
+        _procNextTry = (long)(nowTicks + freq * 2.5);
+
+        var origFmt = System.Track.InputWaveFormat;
+        var pl = ProcessLoopbackAudio.TryStart(want, System.Track, () => ProcGatePrimaryRecent(Stopwatch.GetTimestamp(), Stopwatch.Frequency), out string err);
+        if (pl != null)
+        {
+            _sysOrigFormat = origFmt;
+            _sysFormatSwitched = true;
+            _procLoop = pl;
+            _procLeaveSecs = 0; _procPrimarySecs = 0;
+            ProcessLoopbackLastError = null;
+            _notice = Loc.S("已自动启用进程级系统声采集（兼容全屏游戏）。", "Process-level system audio capture started (for fullscreen games).");
+        }
+        else
+        {
+            ProcessLoopbackLastError = err;
+        }
+    }
+
     /// <summary>停止采集并补齐到当前活动时长，返回两路轨道是否存在。</summary>
     public void Stop(TimeSpan activeDuration)
     {
         if (_closed) return;
         _closed = true;
         try { _padTimer.Dispose(); } catch { }
+        StopProcLoopback();
         try { System?.Stop(); } catch { }
         try { Mic?.Stop(); } catch { }
         // 给 WASAPI 一点时间把最后的数据吐出来
@@ -574,6 +753,7 @@ public sealed class RecordingAudioEngine : IDisposable
     {
         _closed = true;
         try { _padTimer.Dispose(); } catch { }
+        StopProcLoopback();
         try { System?.Dispose(); } catch { }
         try { Mic?.Dispose(); } catch { }
     }

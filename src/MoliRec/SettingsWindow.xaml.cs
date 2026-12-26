@@ -11,6 +11,7 @@ public partial class SettingsWindow : Window
     private AppSettings S => SettingsService.Current;
     private readonly int[] _fpsValues = { 30, 60 };
     private readonly string[] _qualityKeys = { "standard", "high", "ultra" };
+    private readonly string[] _captureKeys = { "wgc", "dxgi" };
     private readonly int[] _countdownValues = { 0, 3, 5 };
     private readonly string[] _langKeys = { "zh", "en" };
     private readonly string[] _themeKeys = { "system", "light", "dark" };
@@ -41,6 +42,14 @@ public partial class SettingsWindow : Window
         cbQuality.Items.Add(Loc.S("高清（推荐）", "High (recommended)"));
         cbQuality.Items.Add(Loc.S("极高（更清晰）", "Ultra (best quality)"));
         cbQuality.SelectedIndex = S.Quality switch { "standard" => 0, "ultra" => 2, _ => 1 };
+
+        cbCapture.Items.Clear();
+        cbCapture.Items.Add(Loc.S("标准（推荐）", "Standard (recommended)"));
+        cbCapture.Items.Add(Loc.S("兼容模式（DXGI，尝试录独占全屏游戏）", "Compatible (DXGI, for exclusive fullscreen)"));
+        cbCapture.SelectedIndex = string.Equals(S.CaptureBackend, "dxgi", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        cbCapture.ToolTip = Loc.S(
+            "标准使用 Windows Graphics Capture，稳定且支持窗口录制、鼠标指针。\n兼容模式使用 DXGI 桌面复制：不注入游戏、无反作弊风险，可尝试录制部分全屏独占游戏（是否成功取决于显卡驱动和游戏）；仅支持整屏/区域录制，不显示鼠标指针，画面长时间不更新时仍会自动暂停并提示。",
+            "Standard uses Windows Graphics Capture (stable, supports window capture and cursor).\nCompatible uses DXGI Desktop Duplication: no injection and no anti-cheat risk; may capture some exclusive fullscreen games depending on GPU driver/game. Monitor/region only, no cursor; auto-pause still applies when frames stop.");
 
         cbCountdown.Items.Clear();
         foreach (var c in _countdownValues) cbCountdown.Items.Add(c == 0 ? Loc.S("不倒数", "Off") : Loc.S($"{c} 秒", $"{c} s"));
@@ -180,6 +189,7 @@ public partial class SettingsWindow : Window
         S.FileNamePrefix = prefix;
         S.Fps = _fpsValues[Math.Clamp(cbFps.SelectedIndex, 0, 1)];
         S.Quality = _qualityKeys[Math.Clamp(cbQuality.SelectedIndex, 0, 2)];
+        S.CaptureBackend = _captureKeys[Math.Clamp(cbCapture.SelectedIndex, 0, 1)];
         S.CountdownSeconds = _countdownValues[Math.Clamp(cbCountdown.SelectedIndex, 0, 2)];
         S.RecordCursor = chkCursor.IsChecked == true;
         S.AutoOpenFolder = chkAutoOpen.IsChecked == true;

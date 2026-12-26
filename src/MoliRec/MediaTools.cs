@@ -33,25 +33,88 @@ public static class MediaTools
     }
 
     // ---------------- 录制：第一段（原始帧 -> 仅视频的分片 MP4） ----------------
+    private static readonly object _nvLock = new();
+    private static bool? _nvencOk;
+
+    /// <summary>探测随包 ffmpeg 是否可用 NVIDIA NVENC 硬件编码（不依赖 CPU 软编，游戏满载时更稳）。</summary>
+    public static bool NvencAvailable
+    {
+        get
+        {
+            lock (_nvLock)
+            {
+                if (_nvencOk.HasValue) return _nvencOk.Value;
+                bool ok = false;
+                if (Environment.GetEnvironmentVariable("MOLIREC_NO_NVENC") == "1") { _nvencOk = false; return false; }
+                try
+                {
+                    var psi = NewPsi(new[]
+                    {
+                        "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                        "-i", "color=c=black:s=320x240:r=10:d=0.5", "-frames:v", "2",
+                        "-c:v", "h264_nvenc", "-preset", "p4", "-f", "null", "-"
+                    });
+                    using var p = Process.Start(psi);
+                    if (p != null)
+                    {
+                        if (!p.WaitForExit(4000)) { try { p.Kill(true); } catch { } }
+                        else ok = p.ExitCode == 0;
+                    }
+                }
+                catch { ok = false; }
+                _nvencOk = ok;
+                return ok;
+            }
+        }
+    }
+
     public static ProcessStartInfo CreateVideoEncoderArgs(string tempVideo, int w, int h, int fps, int crf, string preset)
     {
-        return NewPsi(new[]
+        var a = new List<string>
         {
             "-hide_banner", "-y", "-loglevel", "error",
             "-f", "rawvideo", "-pixel_format", "bgra", "-video_size", $"{w}x{h}", "-framerate", fps.ToString(),
             "-i", "pipe:0",
             "-an",
-            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
-            "-c:v", "libx264", "-preset", preset, "-crf", crf.ToString(), "-g", (fps * 2).ToString(),
-            "-pix_fmt", "yuv420p",
-            "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
-            "-f", "mp4", tempVideo,
-        }, redirectStdin: true);
+            "-vf", "format=yuv420p",
+        };
+        if (NvencAvailable)
+        {
+            // 硬件编码：大幅降低 CPU 占用，避免游戏/其它程序占满 CPU 时编码跟不上导致丢帧或写阻塞
+            int cq = crf <= 19 ? crf + 1 : crf;
+            a.AddRange(new[]
+            {
+                "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", cq.ToString(), "-b:v", "0",
+                "-g", (fps * 2).ToString(), "-pix_fmt", "yuv420p",
+            });
+        }
+        else
+        {
+            a.AddRange(new[]
+            {
+                "-c:v", "libx264", "-preset", preset, "-crf", crf.ToString(), "-g", (fps * 2).ToString(),
+                "-pix_fmt", "yuv420p",
+            });
+        }
+        a.AddRange(new[] { "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", tempVideo });
+        return NewPsi(a, redirectStdin: true);
     }
 
     // ---------------- 录制收尾 / 恢复：合并为最终 MP4（可选第二输出混合音频） ----------------
-    public static async Task<(bool ok, string error)> MuxAsync(string videoPath, string? sysWav, string? micWav, bool mix, string finalPath, string? mixPath, CancellationToken ct = default)
+    public static async Task<(bool ok, string error)> MuxAsync(string videoPath, string? sysWav, string? micWav, bool mix, string finalPath, string? mixPath, CancellationToken ct = default, double? maxDurationSeconds = null)
     {
+        // 先写到同目录的隐藏 .saving 临时文件，全部成功后再改名成正式文件：
+        // 即使保存超时/程序退出/进程被强杀，也不会留下一个看似正常、实际无法播放的半成品 mp4 占用几 GB。
+        static string PartPath(string p)
+        {
+            var dir = Path.GetDirectoryName(p) ?? ".";
+            return Path.Combine(dir, "." + Path.GetFileNameWithoutExtension(p) + ".saving" + Path.GetExtension(p));
+        }
+        var partFinal = PartPath(finalPath);
+        var partMix = !string.IsNullOrEmpty(mixPath) ? PartPath(mixPath!) : null;
+        try { if (File.Exists(partFinal)) File.Delete(partFinal); } catch { }
+        try { if (partMix != null && File.Exists(partMix)) File.Delete(partMix); } catch { }
+
         var args = new List<string> { "-hide_banner", "-y", "-loglevel", "error", "-i", videoPath };
         var audios = new List<string>();
         if (!string.IsNullOrEmpty(sysWav) && File.Exists(sysWav) && new FileInfo(sysWav).Length > 44) audios.Add(sysWav);
@@ -59,6 +122,11 @@ public static class MediaTools
         for (int i = 0; i < audios.Count; i++) { args.Add("-i"); args.Add(audios[i]); }
 
         bool wantMix = mix && !string.IsNullOrEmpty(mixPath) && audios.Count >= 1;
+
+        // 大文件（视频 > 800MB）跳过 +faststart：它需要把几 GB 数据整体搬移一遍，长录像会明显拖慢保存；
+        // 成片本地播放/上传不受影响。小文件保持 faststart 便于在线预览。
+        bool faststart = false;
+        try { faststart = new FileInfo(videoPath).Length < 800L * 1024 * 1024; } catch { }
 
         if (wantMix && audios.Count >= 2 && audios.Count == 2)
         {
@@ -68,13 +136,15 @@ public static class MediaTools
             });
         }
 
-        // 输出 1：最终 MP4
+        // 输出 1：最终 MP4（先写 .saving）
         args.AddRange(new[] { "-map", "0:v:0" });
         if (audios.Count >= 1) args.AddRange(new[] { "-map", "1:a:0" });
         if (audios.Count >= 2) args.AddRange(new[] { "-map", "2:a:0" });
         args.AddRange(new[] { "-c:v", "copy" });
         if (audios.Count >= 1) args.AddRange(new[] { "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2" });
-        args.AddRange(new[] { "-movflags", "+faststart", finalPath });
+        if (maxDurationSeconds is > 0) args.AddRange(new[] { "-t", maxDurationSeconds.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) });
+        if (faststart) args.AddRange(new[] { "-movflags", "+faststart" });
+        args.Add(partFinal);
 
         // 输出 2：额外的混合音频文件
         if (wantMix)
@@ -83,12 +153,32 @@ public static class MediaTools
                 args.AddRange(new[] { "-map", "[mix]" });
             else
                 args.AddRange(new[] { "-map", "1:a:0" });
-            args.AddRange(new[] { "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", mixPath! });
+            if (maxDurationSeconds is > 0) args.AddRange(new[] { "-t", maxDurationSeconds.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) });
+            args.AddRange(new[] { "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2" });
+            if (faststart) args.AddRange(new[] { "-movflags", "+faststart" });
+            args.Add(partMix!);
         }
 
         var (code, err) = await RunAsync(NewPsi(args), ct).ConfigureAwait(false);
-        if (code == 0 && File.Exists(finalPath) && new FileInfo(finalPath).Length > 0)
-            return (true, "");
+        bool ok = false;
+        try
+        {
+            ok = code == 0 && File.Exists(partFinal) && new FileInfo(partFinal).Length > 0;
+            if (ok)
+            {
+                File.Move(partFinal, finalPath, overwrite: true);
+                if (wantMix && partMix != null && File.Exists(partMix))
+                    File.Move(partMix, mixPath!, overwrite: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            ok = false;
+            err = (err + " " + ex.Message).Trim();
+        }
+        if (ok) return (true, "");
+        try { if (File.Exists(partFinal)) File.Delete(partFinal); } catch { }
+        try { if (partMix != null && File.Exists(partMix)) File.Delete(partMix); } catch { }
         return (false, string.IsNullOrWhiteSpace(err) ? $"ffmpeg exit code {code}" : err.Trim());
     }
 

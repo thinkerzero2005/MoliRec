@@ -16,7 +16,7 @@ namespace MoliRec;
 /// 基于 Windows.Graphics.Capture 的采集器：支持整块显示器、窗口，以及从显示器画面中裁剪区域。
 /// 帧由捕获线程拷贝到内部 GPU 纹理，写出线程按固定帧率调用 TryGrabFrame 取走 BGRA 像素。
 /// </summary>
-public sealed class WgcCapturer : IDisposable
+public sealed class WgcCapturer : IFrameCapturer
 {
     [ComImport, Guid("3628E81B-3CAC-4C60-B7F4-23CE0E0C3356"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IGraphicsCaptureItemInterop
@@ -96,6 +96,7 @@ public sealed class WgcCapturer : IDisposable
     private ID3D11Texture2D? _latest;
     private ID3D11Texture2D? _staging;
     private bool _hasNew;
+    private bool _copyPending = true;
 
     private int _cropX, _cropY, _cropW, _cropH; // 相对采集项左上角的物理像素
     public int OutputWidth => _cropW;
@@ -236,6 +237,7 @@ public sealed class WgcCapturer : IDisposable
                     }
                     _context.CopyResource(_latest, tex);
                     _hasNew = true;
+                    _copyPending = true;
                 }
             }
         }
@@ -245,43 +247,76 @@ public sealed class WgcCapturer : IDisposable
         }
     }
 
+    private const int StillDrawingHr = unchecked((int)0x887A000A); // DXGI_ERROR_WAS_STILL_DRAWING
+
     /// <summary>写出线程调用：把最新一帧裁剪后拷贝到 dest（BGRA，行宽 = OutputWidth*4）。有新帧返回 true。</summary>
-    public bool TryGrabFrame(byte[] dest)
+    public bool TryGrabFrame(ref byte[] dest)
     {
-        lock (_lock)
+        var dstBuf = dest;
+        // 不能用无超时 lock/Map：帧回调若卡在 GPU 拷贝或驱动上，会连带卡死写出线程甚至结束录制。
+        // 短暂拿不到锁/帧没拷完就返回 false，写出循环按“重复上一帧”继续推进时间轴。
+        if (!Monitor.TryEnter(_lock, 6)) return false;
+        try
         {
             if (_latest == null || _staging == null || _context == null || !_hasNew) return false;
-            _hasNew = false;
-            _context.CopyResource(_staging, _latest);
-            var mapped = _context.Map(_staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
             try
             {
-                int rowBytes = _cropW * 4;
-                unsafe
+                if (_copyPending)
                 {
-                    byte* srcBase = (byte*)mapped.DataPointer;
-                    fixed (byte* dstBase = dest)
+                    _context.CopyResource(_staging, _latest);
+                    _copyPending = false;
+                }
+                MappedSubresource mapped;
+                try
+                {
+                    mapped = _context.Map(_staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
+                }
+                catch (SharpGen.Runtime.SharpGenException ex) when (ex.HResult == StillDrawingHr)
+                {
+                    return false; // 保留 _hasNew，下一个节拍再试
+                }
+                try
+                {
+                    int rowBytes = _cropW * 4;
+                    unsafe
                     {
-                        for (int row = 0; row < _cropH; row++)
+                        byte* srcBase = (byte*)mapped.DataPointer;
+                        fixed (byte* dstBase = dstBuf)
                         {
-                            byte* src = srcBase + (long)(_cropY + row) * mapped.RowPitch + (long)_cropX * 4;
-                            byte* dst = dstBase + (long)row * rowBytes;
-                            Buffer.MemoryCopy(src, dst, rowBytes, rowBytes);
+                            for (int row = 0; row < _cropH; row++)
+                            {
+                                byte* src = srcBase + (long)(_cropY + row) * mapped.RowPitch + (long)_cropX * 4;
+                                byte* dst = dstBase + (long)row * rowBytes;
+                                Buffer.MemoryCopy(src, dst, rowBytes, rowBytes);
+                            }
                         }
                     }
                 }
+                finally
+                {
+                    try { _context.Unmap(_staging, 0); } catch { }
+                }
+                _hasNew = false;
+                _copyPending = true;
+                return true;
             }
-            finally
+            catch
             {
-                _context.Unmap(_staging, 0);
+                _hasNew = false;
+                _copyPending = true;
+                return false;
             }
-            return true;
+        }
+        finally
+        {
+            Monitor.Exit(_lock);
         }
     }
 
     public void Dispose()
     {
-        lock (_lock)
+        if (!Monitor.TryEnter(_lock, 800)) return; // 回调/取帧正卡住时不再阻塞调用方（结束录制/UI）
+        try
         {
             if (!IsRunning) return;
             IsRunning = false;
@@ -294,6 +329,10 @@ public sealed class WgcCapturer : IDisposable
             try { _device?.Dispose(); } catch { }
             try { _winrtDevice?.Dispose(); } catch { }
             _latest = null; _staging = null; _pool = null; _session = null; _context = null; _device = null; _winrtDevice = null;
+        }
+        finally
+        {
+            Monitor.Exit(_lock);
         }
     }
 }
