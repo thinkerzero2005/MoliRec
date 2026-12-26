@@ -90,14 +90,14 @@
 
 ## 下载与安装
 
-1. 打开 [Releases](https://github.com/ThinkerZero2005/MoliRec/releases) 页面，下载最新版本的 `MoliRec-v0.1.0-win-x64.zip`。如果访问 GitHub 不便，也可以直接打开[国内直连下载页](https://moli-rec.app.workbuddy.host/?sharecode=3FPDB6TBT6)，在站内点击“立即下载”直接拿到同一个压缩包（无需梯子）。
+1. 打开 [Releases](https://github.com/ThinkerZero2005/MoliRec/releases) 页面，下载最新版本的 `MoliRec-v0.1.1-win-x64.zip`。如果访问 GitHub 不便，也可以直接打开[国内直连下载页](https://moli-rec.app.workbuddy.host/?sharecode=3FPDB6TBT6)，在站内点击“立即下载”直接拿到同一个压缩包（无需梯子）。
 2. 解压到任意文件夹（例如 `D:\MoliRec`）。请**保留文件夹内的 `ffmpeg` 目录**，不要只单独拷走 `MoliRec.exe`。
 3. 双击 `MoliRec.exe`。若出现“Windows 已保护你的电脑”，点“更多信息 → 仍要运行”（程序没有购买代码签名证书，属正常现象）。
 
 压缩包内容：
 
 ```
-MoliRec-v0.1.0/
+MoliRec-v0.1.1/
 ├─ MoliRec.exe        # 主程序（单文件，自带 .NET 8 运行时）
 ├─ ffmpeg/ffmpeg.exe  # 编码与格式转换引擎
 ├─ README.md
@@ -228,11 +228,11 @@ MoliRec.exe --cli version
 # 调试运行
 dotnet run --project src/MoliRec/MoliRec.csproj
 
-# 发布自包含单文件（release/MoliRec-v0.1.0/）
+# 发布自包含单文件（release/MoliRec-v0.1.1/）
 dotnet publish src/MoliRec/MoliRec.csproj -c Release -r win-x64 --self-contained true `
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
   -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:DebugSymbols=false `
-  -o release/MoliRec-v0.1.0
+  -o release/MoliRec-v0.1.1
 ```
 
 发布目录还需放入：`ffmpeg/ffmpeg.exe`、`README.md`、`LICENSE`、`使用说明.txt`、`说明页.html`（即 `docs/index.html` 的副本）。

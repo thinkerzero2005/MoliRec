@@ -18,7 +18,7 @@
     <SelfContained>false</SelfContained>
     <AssemblyName>MoliRec</AssemblyName>
     <RootNamespace>MoliRec</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
     <NoWarn>$(NoWarn);CA1416;NU1701;WFO5001</NoWarn>
